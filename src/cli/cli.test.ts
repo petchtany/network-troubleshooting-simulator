@@ -35,6 +35,8 @@ describe('CLI command executor', () => {
     expect(joined).toContain('ping');
     expect(joined).toContain('tracert');
     expect(joined).toContain('nslookup');
+    expect(joined).toContain('curl');
+    expect(joined).toContain('route print');
     expect(joined).toContain('arp -a');
     expect(joined).toContain('clear');
   });
@@ -252,5 +254,94 @@ describe('CLI command executor', () => {
       'sw-2',
       'srv-1',
     ]);
+  });
+
+  it('supports curl with URL stripping, firewall blocking, DNS failure, and packetTrace', () => {
+    // Missing arg -> usage error
+    expect(executeCommand(s6.initialTopology, 'pc-1', 'curl').isError).toBe(true);
+
+    // Blocked by firewall in Scenario 6
+    const blocked = executeCommand(
+      s6.initialTopology,
+      'pc-1',
+      'curl http://app.corp.local:8080/health?v=1'
+    );
+    expect(blocked.isError).toBe(true);
+    expect(blocked.lines.join('\n')).toContain('Failed to connect to app.corp.local [10.0.5.10]');
+    expect(blocked.packetTrace).toMatchObject({
+      command: 'curl',
+      target: 'app.corp.local',
+      success: false,
+      blockedByDeviceId: 'fw-1',
+    });
+
+    // Allowed after Scenario 6 fix (also strips https://, port, path)
+    const fixedS6 = s6.applySolution(cloneTopology(s6.initialTopology));
+    const ok = executeCommand(fixedS6, 'pc-1', 'curl https://app.corp.local:443/index.html');
+    expect(ok.isError).toBe(false);
+    expect(ok.lines.join('\n')).toContain('HTTP/1.1 200 OK');
+    expect(ok.lines.join('\n')).toContain('app.corp.local (10.0.5.10)');
+    expect(ok.packetTrace).toMatchObject({
+      command: 'curl',
+      target: 'app.corp.local',
+      success: true,
+    });
+    expect(ok.packetTrace?.pathDeviceIds).toEqual([
+      'pc-1',
+      'sw-1',
+      'fw-1',
+      'sw-2',
+      'srv-1',
+    ]);
+
+    // DNS failure in Scenario 4
+    const dnsFail = executeCommand(s4.initialTopology, 'pc-1', 'curl http://intranet.corp.local/login');
+    expect(dnsFail.isError).toBe(true);
+    expect(dnsFail.lines.join('\n')).toContain('Could not resolve host: intranet.corp.local');
+    expect(dnsFail.packetTrace).toMatchObject({
+      command: 'curl',
+      target: 'intranet.corp.local',
+      success: false,
+    });
+  });
+
+  it('formats route print for PCs and routers with connected, default, and static routes', () => {
+    expect(executeCommand(s3.initialTopology, 'pc-1', 'route').isError).toBe(true);
+    expect(executeCommand(s3.initialTopology, 'pc-1', 'route show').isError).toBe(true);
+
+    // PC shows default gateway 0.0.0.0 and connected subnet
+    const pcRes = executeCommand(s3.initialTopology, 'pc-1', 'ROUTE PRINT');
+    expect(pcRes.isError).toBe(false);
+    const pcText = pcRes.lines.join('\n');
+    expect(pcText).toContain('IPv4 Route Table');
+    expect(pcText).toContain('0.0.0.0');
+    expect(pcText).toContain('192.168.20.0');
+    expect(pcText).toContain('On-link');
+
+    // Router shows connected routes plus enabled & disabled static routes
+    const rtrTopo = cloneTopology(s3.initialTopology);
+    const rtr = rtrTopo.devices.find((d) => d.type === 'router')!;
+    rtr.staticRoutes = [
+      {
+        id: 'sr-en',
+        enabled: true,
+        destination: '172.20.0.0',
+        subnetMask: '255.255.0.0',
+        nextHop: '10.0.2.1',
+      },
+      {
+        id: 'sr-dis',
+        enabled: false,
+        destination: '172.30.0.0',
+        subnetMask: '255.255.0.0',
+        nextHop: '10.0.2.1',
+      },
+    ];
+    const rtrRes = executeCommand(rtrTopo, rtr.id, 'route print');
+    expect(rtrRes.isError).toBe(false);
+    const rtrText = rtrRes.lines.join('\n');
+    expect(rtrText).toContain('172.20.0.0');
+    expect(rtrText).toContain('172.30.0.0');
+    expect(rtrText).toContain('[disabled]');
   });
 });

@@ -1,5 +1,6 @@
 import type { NetworkTopology, Scenario } from '../types';
 import { cloneTopology, simulateDhcpRenew } from '../sim';
+import { EXTRA_SCENARIOS } from './extra';
 
 const scenario1LinkDown: Scenario = {
   id: 'scenario-1-link-down',
@@ -17,6 +18,30 @@ const scenario1LinkDown: Scenario = {
   ],
   solutionSummary:
     'เปิดใช้งานพอร์ต fa0/1 บนสวิตช์ SW-1 (Admin Up) เพื่อฟื้นฟูการเชื่อมต่อ Layer 1 ระหว่าง PC-1 และ SW-1',
+  en: {
+    title: 'Link / Port Down',
+    ticket:
+      'An accounting user (PC-1) reports they cannot connect to the network or any internal system. The network icon shows "Media disconnected" after a desk move this morning.',
+    goal: 'Restore Layer 1 connectivity between PC-1 and SW-1 so PC-1 can ping the Gateway (192.168.1.1) and Server (10.0.0.10 / portal.corp.local).',
+    hints: [
+      'Start by running `ipconfig` on PC-1 to check the network adapter status.',
+      '`Media disconnected` and the red link between PC-1 and SW-1 indicate a Layer 1 issue (unplugged cable or disabled switch port).',
+      'Click SW-1 on the topology map and enable port `fa0/1` (Port Up) in the Inspector panel.',
+    ],
+    solutionSummary:
+      'Enable port fa0/1 on switch SW-1 (Admin Up) to restore Layer 1 connectivity between PC-1 and SW-1.',
+    checkDescriptions: {
+      's1-ping-gw': 'PC-1 can ping Default Gateway (192.168.1.1)',
+      's1-ping-srv': 'PC-1 can ping server SRV-1 (10.0.0.10)',
+      's1-ping-host': 'PC-1 can reach portal.corp.local',
+    },
+    deviceNotes: {
+      'pc-1': 'Accounting user PC (connected to SW-1 port fa0/1)',
+      'sw-1': 'Layer 2 Access Switch (port fa0/1 connects to PC-1)',
+      'rtr-1': 'Core Router linking LAN (192.168.1.0/24) and Server (10.0.0.0/24)',
+      'srv-1': 'Core Server (DHCP / DNS / Intranet Web)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -211,6 +236,29 @@ const scenario2SubnetMask: Scenario = {
   ],
   solutionSummary:
     'เปลี่ยน Subnet Mask ของ PC-1 จาก 255.255.255.240 เป็น 255.255.255.0 เพื่อให้ PC-1 อยู่ในซับเน็ตเดียวกับ Default Gateway (192.168.10.1)',
+  en: {
+    title: 'Wrong Subnet Mask',
+    ticket:
+      'A new employee manually configured a static IP on PC-1 and now cannot reach SRV-1 (10.0.1.10) or even the Default Gateway (192.168.10.1), even though the switch link light is green.',
+    goal: 'Fix the Subnet Mask on PC-1 to match the 192.168.10.0/24 network so it can reach Gateway (192.168.10.1) and SRV-1 (10.0.1.10).',
+    hints: [
+      'Run `ipconfig` on PC-1 and try `ping 192.168.10.1` to test connectivity to the Default Gateway.',
+      'Compare PC-1\'s subnet mask (255.255.255.240 /28) with RTR-1 gi0/0 (255.255.255.0 /24) — 192.168.10.20/28 is in a different subnet from 192.168.10.1.',
+      'Click PC-1 and change eth0\'s Subnet Mask to `255.255.255.0`.',
+    ],
+    solutionSummary:
+      'Change PC-1\'s Subnet Mask from 255.255.255.240 to 255.255.255.0 so it shares the same subnet as Default Gateway (192.168.10.1).',
+    checkDescriptions: {
+      's2-ping-gw': 'PC-1 can ping Default Gateway (192.168.10.1)',
+      's2-ping-srv': 'PC-1 can ping server SRV-1 (10.0.1.10)',
+    },
+    deviceNotes: {
+      'pc-1': 'Configured with a manual Static IP',
+      'sw-1': 'Access Switch for 192.168.10.0/24',
+      'rtr-1': 'Gateway for 192.168.10.0/24 and 10.0.1.0/24',
+      'srv-1': 'ERP & DNS Server',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -377,6 +425,30 @@ const scenario3DefaultGateway: Scenario = {
   ],
   solutionSummary:
     'แก้ไข Default Gateway ของ PC-1 จาก 192.168.20.254 เป็น 192.168.20.1 (IP ของ RTR-1) เพื่อให้แพ็กเก็ตออกนอกวง LAN ไปยัง 10.0.2.0/24 ได้',
+  en: {
+    title: 'Wrong Default Gateway',
+    ticket:
+      'The user on PC-1 can still share files with coworker PC-2 (192.168.20.16) on the same LAN, but cannot reach server SRV-1 (10.0.2.10) on another subnet.',
+    goal: 'Fix the Default Gateway on PC-1 to point to the router (192.168.20.1) so it can reach SRV-1 (10.0.2.10).',
+    hints: [
+      'Compare `ping 192.168.20.16` (PC-2) with `ping 10.0.2.10` (SRV-1) and run `tracert 10.0.2.10`.',
+      'Since local LAN traffic works while remote traffic fails, run `ipconfig` and compare PC-1\'s Default Gateway with RTR-1\'s LAN interface IP.',
+      'Click PC-1 and change its Default Gateway from `192.168.20.254` to `192.168.20.1`.',
+    ],
+    solutionSummary:
+      'Change PC-1\'s Default Gateway from 192.168.20.254 to 192.168.20.1 (RTR-1) so packets can leave the LAN for 10.0.2.0/24.',
+    checkDescriptions: {
+      's3-ping-local': 'PC-1 can still communicate with PC-2 (192.168.20.16) on the local LAN',
+      's3-ping-srv': 'PC-1 can reach SRV-1 (10.0.2.10) across subnets',
+    },
+    deviceNotes: {
+      'pc-1': 'PC having trouble reaching remote subnets',
+      'pc-2': 'Coworker PC on the same LAN (working normally)',
+      'sw-1': 'Marketing Access Switch',
+      'rtr-1': 'Default Gateway for 192.168.20.0/24 is 192.168.20.1',
+      'srv-1': 'HR Application & DNS Server',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -577,6 +649,32 @@ const scenario4WrongDns: Scenario = {
   ],
   solutionSummary:
     'เปลี่ยนค่า DNS Server ของ PC-1 จาก 10.0.3.99 เป็น 10.0.3.53 ซึ่งเป็น IP ของ DNS-1 เพื่อให้สามารถแปลงชื่อโฮสต์ภายในองค์กรได้',
+  en: {
+    title: 'Wrong DNS Server',
+    ticket:
+      'The user on PC-1 cannot open `intranet.corp.local` — the browser reports the domain cannot be found. Accessing IP `10.0.3.80` directly works fine.',
+    goal: 'Fix the DNS Server on PC-1 to point to DNS-1 (10.0.3.53) so `intranet.corp.local` and `files.corp.local` resolve and ping succeeds by hostname.',
+    hints: [
+      'Compare `ping 10.0.3.80` with `ping intranet.corp.local`, then run `nslookup intranet.corp.local` to see which DNS server is queried.',
+      'Run `ipconfig /all` on PC-1 — DNS Server points to non-existent `10.0.3.99`. Check the actual IP of DNS-1 on the map.',
+      'Click PC-1 and change DNS Server from `10.0.3.99` to `10.0.3.53`.',
+    ],
+    solutionSummary:
+      'Change PC-1\'s DNS Server from 10.0.3.99 to 10.0.3.53 (DNS-1) so internal hostnames resolve properly.',
+    checkDescriptions: {
+      's4-dns-intranet': 'Resolve intranet.corp.local to 10.0.3.80',
+      's4-dns-files': 'Resolve files.corp.local to 10.0.3.81',
+      's4-ping-intranet': 'PC-1 can ping intranet.corp.local',
+    },
+    deviceNotes: {
+      'pc-1': 'DNS Server manually configured with wrong IP',
+      'sw-1': 'User-side Access Switch',
+      'rtr-1': 'Router linking LAN (192.168.30.0/24) and Server Farm (10.0.3.0/24)',
+      'sw-2': 'Server Farm Switch (10.0.3.0/24)',
+      'dns-1': 'Internal DNS & DHCP Server',
+      'web-1': 'Intranet Web Server (intranet.corp.local)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -825,6 +923,31 @@ const scenario5IpConflict: Scenario = {
   ],
   solutionSummary:
     'เปลี่ยน IP Address ของ PC-1 จาก 192.168.40.10 เป็น 192.168.40.25 เพื่อแก้ปัญหา IP ชนกับ PC-2',
+  en: {
+    title: 'Duplicate IP Conflict',
+    ticket:
+      'The user on PC-1 sees an "IP address conflict" warning and cannot reach SRV-1 (10.0.4.10) ever since PC-2 was plugged into the same office room.',
+    goal: 'Eliminate the duplicate IP conflict in 192.168.40.0/24 so both PC-1 and PC-2 can reach SRV-1 (10.0.4.10).',
+    hints: [
+      'Run `ipconfig /all` and `arp -a` on PC-1 to look for IP conflict warnings or `[CONFLICT]` tags.',
+      'Both PC-1 and PC-2 are using `192.168.40.10`. Check the DHCP pool range on SRV-1 for an unused address.',
+      'Click PC-1 and change its IP address to an unused IP in 192.168.40.0/24, such as `192.168.40.25`.',
+    ],
+    solutionSummary:
+      'Change PC-1\'s IP address from 192.168.40.10 to 192.168.40.25 to resolve the conflict with PC-2.',
+    checkDescriptions: {
+      's5-no-conflict': 'No duplicate IP conflict in the network',
+      's5-ping-pc1': 'PC-1 can ping SRV-1 (10.0.4.10)',
+      's5-ping-pc2': 'PC-2 can ping SRV-1 (10.0.4.10)',
+    },
+    deviceNotes: {
+      'pc-1': 'Configured with static IP 192.168.40.10 (conflicts with PC-2)',
+      'pc-2': 'Also using IP 192.168.40.10',
+      'sw-1': 'Access Switch for 192.168.40.0/24',
+      'rtr-1': 'Router linking LAN 192.168.40.0/24 and Server 10.0.4.0/24',
+      'srv-1': 'DHCP & DNS Server (pool range: 192.168.40.20 - 192.168.40.100)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -1039,6 +1162,37 @@ const scenario6Firewall: Scenario = {
   ],
   solutionSummary:
     'ปิดการใช้งานกฎ fw-r2 (DENY 192.168.50.0/24 -> 10.0.5.10) บน FW-1 เพื่อให้ทราฟฟิกจาก LAN ผ่านกฎ fw-r3 (ALLOW) ไปยัง SRV-1 (app.corp.local) ได้',
+  en: {
+    title: 'Firewall Blocking Traffic',
+    ticket:
+      'After last night\'s firewall rule update, PC-1 can still resolve `app.corp.local` to `10.0.5.10`, but cannot ping or open the application on SRV-1 (`app.corp.local`).',
+    goal: 'Inspect and fix the FW-1 rule blocking traffic from LAN (192.168.50.0/24) to SRV-1 (10.0.5.10) so both ICMP and HTTP reach `app.corp.local`.',
+    hints: [
+      'Run `nslookup app.corp.local` (succeeds), then try `ping app.corp.local` and `tracert 10.0.5.10` to find where traffic stops.',
+      'Traffic is blocked by FW-1, which evaluates rules top-down (first-match). Click FW-1 to review the rules in Inspector.',
+      'Disable rule `fw-r2` (DENY 192.168.50.0/24 -> 10.0.5.10) or change its action to ALLOW so traffic reaches SRV-1.',
+    ],
+    solutionSummary:
+      'Disable rule fw-r2 (DENY 192.168.50.0/24 -> 10.0.5.10) on FW-1 so LAN traffic matches fw-r3 (ALLOW) to SRV-1 (app.corp.local).',
+    checkDescriptions: {
+      's6-dns-app': 'Resolve app.corp.local to 10.0.5.10',
+      's6-ping-app': 'PC-1 can ping app.corp.local (10.0.5.10)',
+      's6-http-srv': 'PC-1 can send HTTP traffic to SRV-1 (10.0.5.10)',
+    },
+    deviceNotes: {
+      'pc-1': 'LAN user PC (192.168.50.0/24)',
+      'sw-1': 'LAN Access Switch',
+      'fw-1': 'Perimeter Firewall between LAN (192.168.50.0/24) and Server Zone (10.0.5.0/24)',
+      'sw-2': 'Server Zone Switch (10.0.5.0/24)',
+      'dns-1': 'Internal DNS Server',
+      'srv-1': 'Internal Application Server (app.corp.local)',
+    },
+    firewallRuleDescriptions: {
+      'fw-r1': 'Allow LAN DNS queries to DNS-1',
+      'fw-r2': 'Temporary maintenance block to SRV-1',
+      'fw-r3': 'Allow LAN users to Server Zone',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -1308,6 +1462,31 @@ const scenario7DhcpApipa: Scenario = {
   ],
   solutionSummary:
     'เปิดใช้งาน DHCP Service บน DHCP-1 แล้วรัน ipconfig /renew บน PC-1 เพื่อให้ได้รับ IP 192.168.70.50/24, Gateway 192.168.70.1 และ DNS 10.0.7.10',
+  en: {
+    title: 'APIPA / DHCP Disabled (169.254.x.x)',
+    ticket:
+      'A user turned on PC-1 this morning and cannot reach email (`mail.corp.local`) or the network. Initial checks show an IP of 169.254.10.15 with no Default Gateway.',
+    goal: 'Enable the DHCP service on DHCP-1 and renew the lease (`ipconfig /renew`) on PC-1 so it gets a 192.168.70.0/24 address and reaches Gateway (192.168.70.1), SRV-1 (10.0.7.10), and `mail.corp.local`.',
+    hints: [
+      'Run `ipconfig /all` on PC-1 — the `169.254.x.x` (APIPA) address with no gateway means DHCP could not be reached.',
+      'Run `ipconfig /renew` on PC-1 to confirm DHCP is unreachable, then inspect `DHCP-1` on the topology map.',
+      'Enable DHCP Service on `DHCP-1` in the Inspector panel, then click `Renew DHCP` or run `ipconfig /renew` on PC-1.',
+    ],
+    solutionSummary:
+      'Enable DHCP Service on DHCP-1 and run ipconfig /renew on PC-1 to lease 192.168.70.50/24 with Gateway 192.168.70.1 and DNS 10.0.7.10.',
+    checkDescriptions: {
+      's7-ping-gw': 'PC-1 can ping Default Gateway (192.168.70.1)',
+      's7-ping-srv': 'PC-1 can ping server SRV-1 (10.0.7.10)',
+      's7-ping-mail': 'PC-1 can reach mail.corp.local',
+    },
+    deviceNotes: {
+      'pc-1': 'DHCP client stuck on APIPA (169.254.10.15)',
+      'sw-1': 'Access Switch for 192.168.70.0/24',
+      'dhcp-1': 'LAN DHCP Server (service disabled after system update)',
+      'rtr-1': 'Gateway for 192.168.70.0/24 and 10.0.7.0/24',
+      'srv-1': 'Mail & Internal DNS Server (mail.corp.local)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -1523,6 +1702,32 @@ const scenario8StaleDns: Scenario = {
   ],
   solutionSummary:
     'อัปเดต A-Record ของ crm.corp.local บน DNS-1 จาก IP เก่า 10.0.8.99 เป็น IP ใหม่ 10.0.8.20 ของเซิร์ฟเวอร์ CRM-1',
+  en: {
+    title: 'Stale DNS A-Record',
+    ticket:
+      'Sales reports that after migrating CRM-1 from its old IP (10.0.8.99) to its new IP (10.0.8.20), PC-1 cannot open `crm.corp.local`, though accessing `10.0.8.20` directly works fine.',
+    goal: 'Update the `crm.corp.local` A-record on DNS-1 to point to the new IP (`10.0.8.20`) so DNS lookup, ping, and HTTP all succeed.',
+    hints: [
+      'Run `nslookup crm.corp.local` on PC-1 and compare the returned IP against CRM-1\'s actual IP address.',
+      'DNS-1 still holds the old record `10.0.8.99` while CRM-1 moved to `10.0.8.20` (`ping 10.0.8.20` replies normally).',
+      'Click `DNS-1` on the map and update the DNS record for `crm.corp.local` from `10.0.8.99` to `10.0.8.20`.',
+    ],
+    solutionSummary:
+      'Update the crm.corp.local A-record on DNS-1 from old IP 10.0.8.99 to CRM-1\'s new IP 10.0.8.20.',
+    checkDescriptions: {
+      's8-dns-crm': 'Resolve crm.corp.local to 10.0.8.20',
+      's8-ping-crm': 'PC-1 can ping crm.corp.local',
+      's8-http-crm': 'PC-1 can send HTTP traffic to crm.corp.local',
+    },
+    deviceNotes: {
+      'pc-1': 'Sales PC (DNS Server already points correctly to DNS-1)',
+      'sw-1': 'Sales Access Switch',
+      'rtr-1': 'Router linking LAN (192.168.80.0/24) and Server Zone (10.0.8.0/24)',
+      'sw-2': 'Server Zone Switch (10.0.8.0/24)',
+      'dns-1': 'Internal DNS Server (crm.corp.local record still points to old IP)',
+      'crm-1': 'CRM Application Server (migrated from 10.0.8.99 to 10.0.8.20)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -1764,6 +1969,31 @@ const scenario9VlanMismatch: Scenario = {
   ],
   solutionSummary:
     'เปลี่ยน Switch Port VLAN ของพอร์ต fa0/1 บน SW-1 จาก VLAN 20 เป็น VLAN 10 ให้ตรงกับ PC-2 (fa0/2) และ Uplink ไป RTR-1 (fa0/24)',
+  en: {
+    title: 'Switch Port VLAN Mismatch',
+    ticket:
+      'After a technician patched PC-1 into another port, its IP, subnet mask, and gateway match PC-2 and the link light is green — yet PC-1 cannot reach PC-2 (192.168.90.11), Gateway (192.168.90.1), or SRV-1 (10.0.9.10).',
+    goal: 'Fix the VLAN assignment of port fa0/1 on SW-1 to match the user VLAN (VLAN 10) so PC-1 can reach PC-2 (192.168.90.11), RTR-1 (192.168.90.1), and SRV-1 (10.0.9.10).',
+    hints: [
+      'Run `ipconfig` and `arp -a` on PC-1 — the link is up and L3 settings are valid, yet no ARP entries appear for other hosts.',
+      'When L1 and L3 are healthy but L2 communication fails, inspect the port VLAN assignments on switch `SW-1`.',
+      'Port `fa0/1` (PC-1) is on VLAN 20 while `fa0/2` (PC-2) and `fa0/24` (RTR-1) are on VLAN 10. Change `fa0/1` VLAN ID to `10`.',
+    ],
+    solutionSummary:
+      'Change switch port VLAN of fa0/1 on SW-1 from VLAN 20 to VLAN 10 to match PC-2 (fa0/2) and uplink to RTR-1 (fa0/24).',
+    checkDescriptions: {
+      's9-ping-pc2': 'PC-1 can ping PC-2 (192.168.90.11) on VLAN 10',
+      's9-ping-gw': 'PC-1 can ping Default Gateway (192.168.90.1)',
+      's9-ping-srv': 'PC-1 can ping SRV-1 (10.0.9.10)',
+    },
+    deviceNotes: {
+      'pc-1': 'Connected to SW-1 port fa0/1 (L3 config is completely valid)',
+      'pc-2': 'Coworker PC on the same LAN (connected to fa0/2, working)',
+      'sw-1': 'Managed Switch (standard user VLAN is VLAN 10)',
+      'rtr-1': 'Router linking VLAN 10 (192.168.90.0/24) and Server (10.0.9.0/24)',
+      'srv-1': 'Department Server (10.0.9.10)',
+    },
+  },
   initialTopology: {
     defaultTerminalDeviceId: 'pc-1',
     devices: [
@@ -1970,6 +2200,7 @@ export const SCENARIOS: Scenario[] = [
   scenario7DhcpApipa,
   scenario8StaleDns,
   scenario9VlanMismatch,
+  ...EXTRA_SCENARIOS,
 ];
 
 export function getScenarioById(id: string): Scenario | undefined {

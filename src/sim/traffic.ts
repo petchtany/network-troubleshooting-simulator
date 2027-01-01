@@ -6,12 +6,15 @@ import type {
   NetworkInterface,
   NetworkTopology,
   PingResult,
+  StaticRoute,
   TracertHop,
   TracertResult,
   TrafficCheckResult,
   TrafficProtocol,
 } from '../types';
 import {
+  intToIpv4,
+  ipv4ToInt,
   isSameSubnet,
   isValidIpv4,
   isValidSubnetMask,
@@ -389,10 +392,65 @@ function deviceHasDirectSubnetFor(
   return false;
 }
 
+function getRoutePrefixLength(mask: string): number {
+  const trimmed = mask.trim();
+  if (trimmed === '0.0.0.0') {
+    return 0;
+  }
+  return maskToCidr(trimmed);
+}
+
+function matchesStaticRoute(destIp: string, route: StaticRoute): boolean {
+  if (!route.enabled) {
+    return false;
+  }
+  const dst = route.destination.trim();
+  const mask = route.subnetMask.trim();
+  const nextHop = route.nextHop.trim();
+  if (!isValidIpv4(dst) || !isValidIpv4(nextHop)) {
+    return false;
+  }
+  if (mask === '0.0.0.0') {
+    return dst === '0.0.0.0';
+  }
+  return isValidSubnetMask(mask) && isSameSubnet(destIp, dst, mask);
+}
+
+function findBestStaticRoute(
+  routes: StaticRoute[],
+  destIp: string
+): StaticRoute | undefined {
+  let bestRoute: StaticRoute | undefined;
+  let bestPrefix = -1;
+  for (const route of routes) {
+    if (!matchesStaticRoute(destIp, route)) {
+      continue;
+    }
+    const prefix = getRoutePrefixLength(route.subnetMask);
+    if (prefix > bestPrefix) {
+      bestPrefix = prefix;
+      bestRoute = route;
+    }
+  }
+  return bestRoute;
+}
+
+interface NextHopLookup {
+  step?: NextL3Step;
+  errorReason?: string;
+}
+
+function topologyUsesStaticRouting(topology: NetworkTopology): boolean {
+  return topology.devices.some(
+    (d) => isL3Forwarder(d) && d.staticRoutes !== undefined
+  );
+}
+
 /**
- * Finds the best next L3 neighbor from `curDevice` toward `destIp` using BFS over
- * the router/firewall graph (ignoring firewall policies so packets still hit and
- * are evaluated by any firewall on the route).
+ * Finds the best next L3 neighbor from `curDevice` toward `destIp`.
+ * If `curDevice.staticRoutes` is defined, requires a matching enabled static route
+ * (longest-prefix match) and never falls back to BFS auto-discovery.
+ * Otherwise uses BFS over the router/firewall graph (preserving Labs #1-#9 behavior).
  */
 function findNextL3Hop(
   topology: NetworkTopology,
@@ -400,12 +458,34 @@ function findNextL3Hop(
   destIp: string,
   visitedL3: Set<string>,
   remainingHops: number
-): NextL3Step | undefined {
+): NextHopLookup {
+  if (curDevice.staticRoutes !== undefined) {
+    const matchedRoute = findBestStaticRoute(curDevice.staticRoutes, destIp);
+    if (!matchedRoute) {
+      return {
+        errorReason: `Destination host unreachable (no route to ${destIp} on ${curDevice.name})`,
+      };
+    }
+    const nextHopIp = matchedRoute.nextHop.trim();
+    // Do not filter out visitedL3 here so routing loops follow the route and are detected.
+    const step = getAdjacentL3Neighbors(topology, curDevice).find(
+      (n) => n.nextIngressIface.ip === nextHopIp
+    );
+    if (!step) {
+      return {
+        errorReason: `Destination host unreachable (next-hop ${nextHopIp} unreachable from ${curDevice.name})`,
+      };
+    }
+    return { step };
+  }
+
   const directNeighbors = getAdjacentL3Neighbors(topology, curDevice).filter(
     (n) => !visitedL3.has(n.nextDevice.id)
   );
   if (directNeighbors.length === 0) {
-    return undefined;
+    return {
+      errorReason: `Destination net unreachable (no route to ${destIp} from ${curDevice.name})`,
+    };
   }
 
   // BFS from each direct neighbor to see which reaches a device with a direct subnet for destIp.
@@ -425,7 +505,7 @@ function findNextL3Hop(
   while (queue.length > 0) {
     const node = queue.shift()!;
     if (deviceHasDirectSubnetFor(topology, node.device, destIp)) {
-      return node.firstStep;
+      return { step: node.firstStep };
     }
     if (node.depth >= remainingHops) {
       continue;
@@ -448,11 +528,71 @@ function findNextL3Hop(
       (n) => n.nextIngressIface.ip === curDevice.gateway
     );
     if (gwStep) {
-      return gwStep;
+      return { step: gwStep };
     }
   }
 
-  return undefined;
+  return {
+    errorReason: `Destination net unreachable (no route to ${destIp} from ${curDevice.name})`,
+  };
+}
+
+/**
+ * Verifies L3 return-path reachability from `startL3Device` back to `sourceIp`
+ * when any router/firewall on the topology uses explicit `staticRoutes`.
+ */
+function checkReturnL3Path(
+  topology: NetworkTopology,
+  startL3Device: Device,
+  sourceIp: string
+): { ok: boolean; errorReason?: string } {
+  if (!topologyUsesStaticRouting(topology)) {
+    return { ok: true };
+  }
+
+  const visited = new Set<string>();
+  let cur = startL3Device;
+
+  for (let hop = 0; hop <= MAX_L3_HOPS; hop++) {
+    if (visited.has(cur.id)) {
+      return {
+        ok: false,
+        errorReason: `Return path failed: routing loop detected at ${cur.name}`,
+      };
+    }
+    visited.add(cur.id);
+
+    if (deviceHasDirectSubnetFor(topology, cur, sourceIp)) {
+      return { ok: true };
+    }
+
+    if (hop === MAX_L3_HOPS) {
+      return {
+        ok: false,
+        errorReason: `Return path failed: TTL expired in transit (exceeded ${MAX_L3_HOPS} hops)`,
+      };
+    }
+
+    const nextLookup = findNextL3Hop(
+      topology,
+      cur,
+      sourceIp,
+      visited,
+      MAX_L3_HOPS - hop
+    );
+    if (!nextLookup.step) {
+      return {
+        ok: false,
+        errorReason: `Return path failed: ${nextLookup.errorReason ?? `no route back to ${sourceIp} from ${cur.name}`}`,
+      };
+    }
+    cur = nextLookup.step.nextDevice;
+  }
+
+  return {
+    ok: false,
+    errorReason: `Return path failed: no route back to ${sourceIp}`,
+  };
 }
 
 function traceIpv4Traffic(
@@ -628,22 +768,25 @@ function traceIpv4Traffic(
   if (isL3Forwarder(sourceDevice)) {
     // Source itself is a router/firewall forwarding from one of its other links.
     visitedL3.add(sourceDevice.id);
-    const firstStep = findNextL3Hop(
+    const firstLookup = findNextL3Hop(
       topology,
       sourceDevice,
       destIp,
       visitedL3,
       MAX_L3_HOPS
     );
-    if (!firstStep) {
+    if (!firstLookup.step) {
       return {
         success: false,
         resolvedIp: destIp,
         pathDeviceIds,
         l3Hops,
-        errorReason: `Destination net unreachable (no route to ${destIp} from ${sourceDevice.name})`,
+        errorReason:
+          firstLookup.errorReason ??
+          `Destination net unreachable (no route to ${destIp} from ${sourceDevice.name})`,
       };
     }
+    const firstStep = firstLookup.step;
     pathDeviceIds = appendPath(pathDeviceIds, firstStep.l2Path);
     l3Hops.push({
       deviceId: firstStep.nextDevice.id,
@@ -793,6 +936,20 @@ function traceIpv4Traffic(
           errorReason: `IP address conflict detected at destination ${destIp} (${ownedConflict.deviceNames.join(', ')})`,
         };
       }
+      const ownedReturnCheck = checkReturnL3Path(
+        topology,
+        currentL3Device,
+        sourceIp
+      );
+      if (!ownedReturnCheck.ok) {
+        return {
+          success: false,
+          resolvedIp: destIp,
+          pathDeviceIds,
+          l3Hops,
+          errorReason: ownedReturnCheck.errorReason,
+        };
+      }
       return {
         success: true,
         resolvedIp: destIp,
@@ -859,6 +1016,34 @@ function traceIpv4Traffic(
           };
         }
 
+        const returnGatewayDevice = (() => {
+          const gw = destEp.device.gateway?.trim();
+          if (gw && gw !== outIface.ip) {
+            const alt = l2Endpoints.find(
+              (ep) => ep.iface.ip === gw && isL3Forwarder(ep.device)
+            );
+            if (alt) {
+              return alt.device;
+            }
+          }
+          return currentL3Device;
+        })();
+
+        const returnL3Check = checkReturnL3Path(
+          topology,
+          returnGatewayDevice,
+          sourceIp
+        );
+        if (!returnL3Check.ok) {
+          return {
+            success: false,
+            resolvedIp: destIp,
+            pathDeviceIds: fullPath,
+            l3Hops,
+            errorReason: returnL3Check.errorReason,
+          };
+        }
+
         const finalHops: L3HopRecord[] = [
           ...l3Hops,
           {
@@ -891,22 +1076,25 @@ function traceIpv4Traffic(
     if (hop === MAX_L3_HOPS) {
       break;
     }
-    const nextStep = findNextL3Hop(
+    const nextLookup = findNextL3Hop(
       topology,
       currentL3Device,
       destIp,
       visitedL3,
       MAX_L3_HOPS - hop
     );
-    if (!nextStep) {
+    if (!nextLookup.step) {
       return {
         success: false,
         resolvedIp: destIp,
         pathDeviceIds,
         l3Hops,
-        errorReason: `Destination net unreachable (no route to ${destIp} from ${currentL3Device.name})`,
+        errorReason:
+          nextLookup.errorReason ??
+          `Destination net unreachable (no route to ${destIp} from ${currentL3Device.name})`,
       };
     }
+    const nextStep = nextLookup.step;
 
     const nextConflict = findConflictForDeviceIp(
       conflicts,
@@ -1209,4 +1397,94 @@ export function simulateTracert(
     hops,
     errorReason: trace.errorReason,
   };
+}
+
+export interface RouteTableEntry {
+  destination: string;
+  subnetMask: string;
+  gateway: string;
+  ifaceIp: string;
+  ifaceName: string;
+  metric: number;
+  type: 'connected' | 'default' | 'static';
+  enabled: boolean;
+}
+
+/**
+ * Returns connected, default-gateway, and static routes configured on a device
+ * for display in CLI commands such as `route print`.
+ */
+export function getDeviceRoutes(
+  topology: NetworkTopology,
+  deviceId: string
+): RouteTableEntry[] {
+  const device = getDeviceById(topology, deviceId);
+  if (!device) {
+    return [];
+  }
+
+  const entries: RouteTableEntry[] = [];
+  const activeIfaces = device.interfaces.filter(
+    (iface) =>
+      iface.adminUp &&
+      iface.ip &&
+      iface.subnetMask &&
+      isValidIpv4(iface.ip) &&
+      isValidSubnetMask(iface.subnetMask)
+  );
+
+  // Default gateway route (PC / server / host with explicit gateway).
+  const gw = device.gateway?.trim();
+  if (gw && isValidIpv4(gw)) {
+    const matchingIface =
+      activeIfaces.find((i) => isSameSubnet(i.ip!, gw, i.subnetMask!)) ??
+      activeIfaces[0];
+    entries.push({
+      destination: '0.0.0.0',
+      subnetMask: '0.0.0.0',
+      gateway: gw,
+      ifaceIp: matchingIface?.ip ?? '-',
+      ifaceName: matchingIface?.name ?? '-',
+      metric: 25,
+      type: 'default',
+      enabled: true,
+    });
+  }
+
+  // Directly connected routes from adminUp interfaces.
+  for (const iface of activeIfaces) {
+    const networkIp = intToIpv4(
+      (ipv4ToInt(iface.ip!) & ipv4ToInt(iface.subnetMask!)) >>> 0
+    );
+    entries.push({
+      destination: networkIp,
+      subnetMask: iface.subnetMask!,
+      gateway: 'On-link',
+      ifaceIp: iface.ip!,
+      ifaceName: iface.name,
+      metric: 256,
+      type: 'connected',
+      enabled: true,
+    });
+  }
+
+  // Explicit static routes.
+  for (const route of device.staticRoutes ?? []) {
+    const nextHop = route.nextHop.trim();
+    const matchingIface = isValidIpv4(nextHop)
+      ? activeIfaces.find((i) => isSameSubnet(i.ip!, nextHop, i.subnetMask!))
+      : undefined;
+    entries.push({
+      destination: route.destination.trim(),
+      subnetMask: route.subnetMask.trim(),
+      gateway: nextHop,
+      ifaceIp: matchingIface?.ip ?? '-',
+      ifaceName: matchingIface?.name ?? '-',
+      metric: 10,
+      type: 'static',
+      enabled: route.enabled,
+    });
+  }
+
+  return entries;
 }

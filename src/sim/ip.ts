@@ -17,6 +17,9 @@ export function cloneTopology(topology: NetworkTopology): NetworkTopology {
     ...(device.firewallRules
       ? { firewallRules: device.firewallRules.map((rule) => ({ ...rule })) }
       : {}),
+    ...(device.staticRoutes
+      ? { staticRoutes: device.staticRoutes.map((route) => ({ ...route })) }
+      : {}),
   }));
 
   const links: NetworkLink[] = topology.links.map((link) => ({ ...link }));

@@ -4,17 +4,39 @@ import type {
   Device,
   DnsRecord,
   FirewallAction,
+  Language,
   NetworkInterface,
   NetworkTopology,
   PacketTraceVisual,
+  RoutineMode,
+  RoutineSession,
+  RoutineStore,
   Scenario,
+  ScenarioCategory,
   ScenarioProgress,
+  StaticRoute,
   TerminalLine,
 } from './types';
+import {
+  getLocalizedScenarioTitle,
+  getStoredLanguage,
+  getUiText,
+  setStoredLanguage,
+} from './i18n';
+import {
+  ROUTINE_STORAGE_KEY,
+  advanceRoutineSession,
+  buildRoutineQueue,
+  createRoutineSession,
+  loadRoutineStore,
+  recordRoutineCompletion,
+  saveRoutineStore,
+} from './routine';
 import { cloneTopology, detectIpConflicts, evaluateScenario } from './sim';
 import { executeCommand } from './cli';
 import { SCENARIOS } from './scenarios';
 import { ScenarioHeader } from './components/ScenarioHeader';
+import { RoutineBar } from './components/RoutineBar';
 import { TopologyCanvas } from './components/TopologyCanvas';
 import type { SelectionTarget } from './components/TopologyCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -67,22 +89,27 @@ function loadProgressFromStorage(): Record<string, ScenarioProgress> {
   }
 }
 
-function createInitialTerminalLines(scenario: Scenario, hostName: string): TerminalLine[] {
+function createInitialTerminalLines(
+  scenario: Scenario,
+  hostName: string,
+  lang: Language,
+): TerminalLine[] {
+  const t = getUiText(lang);
   return [
     {
       id: `init-${scenario.id}-1`,
       kind: 'info',
-      text: `Network Troubleshooting Simulator — Lab #${scenario.number}: ${scenario.title}`,
+      text: t.terminalWelcome1(scenario.number, getLocalizedScenarioTitle(scenario, lang)),
     },
     {
       id: `init-${scenario.id}-2`,
       kind: 'info',
-      text: `Connected to ${hostName}. พิมพ์ "help" เพื่อดูคำสั่งที่ใช้ได้ (ipconfig, ping, tracert, nslookup, arp -a)`,
+      text: t.terminalWelcome2(hostName),
     },
   ];
 }
 
-function createScenarioState(scenario: Scenario): ScenarioState {
+function createScenarioState(scenario: Scenario, lang: Language): ScenarioState {
   const topology = cloneTopology(scenario.initialTopology);
   const terminalDeviceId = topology.defaultTerminalDeviceId;
   const host = topology.devices.find((d) => d.id === terminalDeviceId);
@@ -90,7 +117,7 @@ function createScenarioState(scenario: Scenario): ScenarioState {
     topology,
     terminalDeviceId,
     selection: { kind: 'device', id: terminalDeviceId },
-    terminalLines: createInitialTerminalLines(scenario, host?.name ?? terminalDeviceId),
+    terminalLines: createInitialTerminalLines(scenario, host?.name ?? terminalDeviceId, lang),
     checkResult: null,
     revealedHints: 0,
     packetTrace: null,
@@ -100,21 +127,27 @@ function createScenarioState(scenario: Scenario): ScenarioState {
 export default function App() {
   const firstScenario = SCENARIOS[0];
   const lineCounterRef = useRef(1);
+  const routeCounterRef = useRef(1);
+  const recordedRoutineIdsRef = useRef<Set<string>>(new Set());
 
+  const [lang, setLang] = useState<Language>(() => getStoredLanguage());
   const [activeScenarioId, setActiveScenarioId] = useState<string>(firstScenario.id);
   const [progressMap, setProgressMap] = useState<Record<string, ScenarioProgress>>(() =>
     loadProgressFromStorage(),
   );
+  const [routineStore, setRoutineStore] = useState<RoutineStore>(() => loadRoutineStore());
+  const [routineSession, setRoutineSession] = useState<RoutineSession | null>(null);
+  const [routineCurrentPassed, setRoutineCurrentPassed] = useState(false);
   const [scorecardOpen, setScorecardOpen] = useState(false);
   const [scenarioStates, setScenarioStates] = useState<Record<string, ScenarioState>>(() => ({
-    [firstScenario.id]: createScenarioState(firstScenario),
+    [firstScenario.id]: createScenarioState(firstScenario, getStoredLanguage()),
   }));
 
   const activeScenario =
     SCENARIOS.find((s) => s.id === activeScenarioId) ?? firstScenario;
 
   const currentState =
-    scenarioStates[activeScenario.id] ?? createScenarioState(activeScenario);
+    scenarioStates[activeScenario.id] ?? createScenarioState(activeScenario, lang);
 
   const {
     topology,
@@ -126,6 +159,11 @@ export default function App() {
     packetTrace,
   } = currentState;
 
+  // Keep <html lang> in sync on mount and change
+  useEffect(() => {
+    setStoredLanguage(lang);
+  }, [lang]);
+
   // Persist progressMap to localStorage
   useEffect(() => {
     try {
@@ -134,6 +172,11 @@ export default function App() {
       // Ignore storage quota / private mode errors
     }
   }, [progressMap]);
+
+  // Persist routineStore to localStorage
+  useEffect(() => {
+    saveRoutineStore(routineStore);
+  }, [routineStore]);
 
   // 1s timer while active scenario is not yet solved
   const activeSolved = Boolean(progressMap[activeScenario.id]?.solved);
@@ -156,6 +199,30 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeScenario.id, activeSolved]);
 
+  // 1s timer for active unfinished routine session
+  const routineActive = Boolean(routineSession && !routineSession.finished);
+  useEffect(() => {
+    if (!routineActive) return;
+    const timer = window.setInterval(() => {
+      setRoutineSession((prev) => {
+        if (!prev || prev.finished) return prev;
+        return {
+          ...prev,
+          elapsedSeconds: prev.elapsedSeconds + 1,
+        };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [routineActive]);
+
+  // Record finished routine session once (guarded against double-recording)
+  useEffect(() => {
+    if (!routineSession || !routineSession.finished) return;
+    if (recordedRoutineIdsRef.current.has(routineSession.id)) return;
+    recordedRoutineIdsRef.current.add(routineSession.id);
+    setRoutineStore((prev) => recordRoutineCompletion(prev, routineSession));
+  }, [routineSession]);
+
   const conflicts = useMemo(() => detectIpConflicts(topology), [topology]);
 
   const hostDevices = useMemo(
@@ -168,7 +235,7 @@ export default function App() {
 
   const updateCurrentState = (updater: (prev: ScenarioState) => ScenarioState) => {
     setScenarioStates((prevMap) => {
-      const existing = prevMap[activeScenario.id] ?? createScenarioState(activeScenario);
+      const existing = prevMap[activeScenario.id] ?? createScenarioState(activeScenario, lang);
       return {
         ...prevMap,
         [activeScenario.id]: updater(existing),
@@ -185,6 +252,11 @@ export default function App() {
     }));
   };
 
+  const handleChangeLang = (nextLang: Language) => {
+    setLang(nextLang);
+    setStoredLanguage(nextLang);
+  };
+
   const handleSelectScenario = (scenarioId: string) => {
     const target = SCENARIOS.find((s) => s.id === scenarioId);
     if (!target) return;
@@ -192,10 +264,65 @@ export default function App() {
       if (prevMap[scenarioId]) return prevMap;
       return {
         ...prevMap,
-        [scenarioId]: createScenarioState(target),
+        [scenarioId]: createScenarioState(target, lang),
       };
     });
     setActiveScenarioId(scenarioId);
+  };
+
+  const handleStartRoutine = (mode: RoutineMode, category?: ScenarioCategory): boolean => {
+    const queue = buildRoutineQueue(SCENARIOS, mode, progressMap, category);
+    if (queue.length === 0) return false;
+    const session = createRoutineSession(mode, queue, category);
+    setRoutineSession(session);
+    setRoutineCurrentPassed(false);
+    handleSelectScenario(queue[0]);
+    return true;
+  };
+
+  const handleRoutineNext = () => {
+    if (!routineSession || routineSession.finished || !routineCurrentPassed) return;
+    const next = advanceRoutineSession(routineSession, 'passed');
+    setRoutineSession(next);
+    setRoutineCurrentPassed(false);
+    if (!next.finished) {
+      const nextId = next.scenarioIds[next.currentIndex];
+      if (nextId) handleSelectScenario(nextId);
+    }
+  };
+
+  const handleRoutineSkip = () => {
+    if (!routineSession || routineSession.finished) return;
+    const next = advanceRoutineSession(routineSession, 'skipped');
+    setRoutineSession(next);
+    setRoutineCurrentPassed(false);
+    if (!next.finished) {
+      const nextId = next.scenarioIds[next.currentIndex];
+      if (nextId) handleSelectScenario(nextId);
+    }
+  };
+
+  const handleRoutineRestart = () => {
+    if (!routineSession) return;
+    let queue = buildRoutineQueue(
+      SCENARIOS,
+      routineSession.mode,
+      progressMap,
+      routineSession.category,
+    );
+    if (queue.length === 0) {
+      queue = [...routineSession.scenarioIds];
+    }
+    if (queue.length === 0) return;
+    const session = createRoutineSession(routineSession.mode, queue, routineSession.category);
+    setRoutineSession(session);
+    setRoutineCurrentPassed(false);
+    handleSelectScenario(queue[0]);
+  };
+
+  const handleRoutineExit = () => {
+    setRoutineSession(null);
+    setRoutineCurrentPassed(false);
   };
 
   const handleCheckFix = () => {
@@ -216,6 +343,13 @@ export default function App() {
           },
         };
       });
+      if (
+        routineSession &&
+        !routineSession.finished &&
+        routineSession.scenarioIds[routineSession.currentIndex] === activeScenario.id
+      ) {
+        setRoutineCurrentPassed(true);
+      }
     }
   };
 
@@ -242,25 +376,31 @@ export default function App() {
   const handleReset = () => {
     setScenarioStates((prevMap) => ({
       ...prevMap,
-      [activeScenario.id]: createScenarioState(activeScenario),
+      [activeScenario.id]: createScenarioState(activeScenario, lang),
     }));
   };
 
   const handleResetAllProgress = () => {
     setProgressMap({});
+    setRoutineStore({ history: [], streakDays: 0 });
+    setRoutineSession(null);
+    setRoutineCurrentPassed(false);
+    recordedRoutineIdsRef.current.clear();
     try {
       window.localStorage.removeItem(PROGRESS_STORAGE_KEY);
+      window.localStorage.removeItem(ROUTINE_STORAGE_KEY);
     } catch {
       // Ignore
     }
     setScenarioStates({
-      [activeScenario.id]: createScenarioState(activeScenario),
+      [activeScenario.id]: createScenarioState(activeScenario, lang),
     });
   };
 
   const handleSetTerminalDevice = (deviceId: string) => {
     const host = topology.devices.find((d) => d.id === deviceId);
     if (!host) return;
+    const t = getUiText(lang);
     const nextId = `switch-${lineCounterRef.current++}`;
     updateCurrentState((prev) => ({
       ...prev,
@@ -270,7 +410,7 @@ export default function App() {
         {
           id: nextId,
           kind: 'info',
-          text: `--- Switched terminal host to ${host.name} ---`,
+          text: t.terminalSwitchedHost(host.name),
         },
       ],
     }));
@@ -454,6 +594,59 @@ export default function App() {
     }));
   };
 
+  const handleAddStaticRoute = (deviceId: string) => {
+    const newRoute: StaticRoute = {
+      id: `route-${Date.now()}-${routeCounterRef.current++}`,
+      enabled: true,
+      destination: '',
+      subnetMask: '255.255.255.0',
+      nextHop: '',
+    };
+    updateTopology((prev) => ({
+      ...prev,
+      devices: prev.devices.map((dev) => {
+        if (dev.id !== deviceId) return dev;
+        const existing = dev.staticRoutes ?? [];
+        return {
+          ...dev,
+          staticRoutes: [...existing, newRoute],
+        };
+      }),
+    }));
+  };
+
+  const handleUpdateStaticRoute = (
+    deviceId: string,
+    routeId: string,
+    patch: Partial<StaticRoute>,
+  ) => {
+    updateTopology((prev) => ({
+      ...prev,
+      devices: prev.devices.map((dev) => {
+        if (dev.id !== deviceId || !dev.staticRoutes) return dev;
+        return {
+          ...dev,
+          staticRoutes: dev.staticRoutes.map((route) =>
+            route.id !== routeId ? route : { ...route, ...patch },
+          ),
+        };
+      }),
+    }));
+  };
+
+  const handleRemoveStaticRoute = (deviceId: string, routeId: string) => {
+    updateTopology((prev) => ({
+      ...prev,
+      devices: prev.devices.map((dev) => {
+        if (dev.id !== deviceId || !dev.staticRoutes) return dev;
+        return {
+          ...dev,
+          staticRoutes: dev.staticRoutes.filter((route) => route.id !== routeId),
+        };
+      }),
+    }));
+  };
+
   const handleToggleLink = (linkId: string) => {
     updateTopology((prev) => ({
       ...prev,
@@ -466,11 +659,27 @@ export default function App() {
   return (
     <div className="app-shell">
       <ScenarioHeader
+        lang={lang}
+        onChangeLang={handleChangeLang}
         scenarios={SCENARIOS}
         activeScenario={activeScenario}
         progressMap={progressMap}
         checkResult={checkResult}
         revealedHints={revealedHints}
+        routineSlot={
+          <RoutineBar
+            lang={lang}
+            scenarios={SCENARIOS}
+            session={routineSession}
+            routineStore={routineStore}
+            currentLabPassedInSession={routineCurrentPassed}
+            onStart={handleStartRoutine}
+            onNext={handleRoutineNext}
+            onSkip={handleRoutineSkip}
+            onRestart={handleRoutineRestart}
+            onExit={handleRoutineExit}
+          />
+        }
         onSelectScenario={handleSelectScenario}
         onCheckFix={handleCheckFix}
         onRevealHint={handleRevealHint}
@@ -481,6 +690,7 @@ export default function App() {
       <main className="workspace-grid">
         <div className="workspace-left">
           <TopologyCanvas
+            lang={lang}
             topology={topology}
             conflicts={conflicts}
             selection={selection}
@@ -505,6 +715,7 @@ export default function App() {
 
           <TerminalPanel
             key={activeScenario.id}
+            lang={lang}
             hostDevices={hostDevices}
             activeHost={activeHost}
             lines={terminalLines}
@@ -518,6 +729,8 @@ export default function App() {
           conflicts={conflicts}
           selection={selection}
           terminalDeviceId={terminalDeviceId}
+          lang={lang}
+          scenario={activeScenario}
           onSelectDevice={(id) =>
             updateCurrentState((prev) => ({
               ...prev,
@@ -532,6 +745,9 @@ export default function App() {
           onRemoveDnsRecord={handleRemoveDnsRecord}
           onToggleFirewallRule={handleToggleFirewallRule}
           onSetFirewallRuleAction={handleSetFirewallRuleAction}
+          onAddStaticRoute={handleAddStaticRoute}
+          onUpdateStaticRoute={handleUpdateStaticRoute}
+          onRemoveStaticRoute={handleRemoveStaticRoute}
           onToggleLink={handleToggleLink}
           onToggleDhcpService={handleToggleDhcpService}
           onRenewDhcp={handleRenewDhcp}
@@ -540,8 +756,10 @@ export default function App() {
 
       <ScorecardModal
         open={scorecardOpen}
+        lang={lang}
         scenarios={SCENARIOS}
         progressMap={progressMap}
+        routineStore={routineStore}
         onClose={() => setScorecardOpen(false)}
         onResetAllProgress={handleResetAllProgress}
       />

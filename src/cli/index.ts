@@ -6,6 +6,7 @@ import type {
 } from '../types';
 import {
   detectIpConflicts,
+  getDeviceRoutes,
   isInterfaceLinkUp,
   isValidIpv4,
   simulateArpTable,
@@ -32,6 +33,8 @@ function handleHelp(): CommandResult {
       '  ping <ip | hostname>           Send 4 ICMP echo requests (e.g. ping 192.168.10.1)',
       '  tracert <ip | hostname>        Trace Layer 3 route hop-by-hop (e.g. tracert 10.0.1.10)',
       '  nslookup <host> [dns-server]   Query DNS server (e.g. nslookup intranet.corp.local)',
+      '  curl <host | url>              Test HTTP connectivity (e.g. curl http://intranet.corp.local)',
+      '  route print                    Display IPv4 routing table (connected and static routes)',
       '  arp -a                         Show local ARP cache table and flag IP conflicts',
       '  clear                          Clear terminal output',
       '  help                           Show this command reference',
@@ -595,6 +598,170 @@ function handleArp(
   return { lines, isError: false };
 }
 
+function extractHostFromUrl(input: string): string {
+  let value = input.trim().replace(/^https?:\/\//i, '');
+  const pathIdx = value.search(/[/?#]/);
+  if (pathIdx !== -1) {
+    value = value.slice(0, pathIdx);
+  }
+  const colonIdx = value.lastIndexOf(':');
+  if (colonIdx !== -1 && value.indexOf(':') === colonIdx) {
+    const portPart = value.slice(colonIdx + 1);
+    if (/^\d+$/.test(portPart)) {
+      value = value.slice(0, colonIdx);
+    }
+  }
+  return value.trim();
+}
+
+function handleCurl(
+  topology: NetworkTopology,
+  sourceDeviceId: string,
+  args: string[]
+): CommandResult {
+  if (args.length !== 1) {
+    return {
+      lines: [
+        'Usage: curl <host | url>',
+        'Example: curl http://intranet.corp.local',
+      ],
+      isError: true,
+    };
+  }
+
+  const targetHost = extractHostFromUrl(args[0]);
+  if (!targetHost) {
+    return {
+      lines: [`curl: (3) URL rejected: invalid host '${args[0]}'`],
+      isError: true,
+    };
+  }
+
+  const res = simulateTraffic(topology, sourceDeviceId, targetHost, 'http');
+  const packetTrace: PacketTraceVisual = {
+    command: 'curl',
+    target: targetHost,
+    success: res.success,
+    pathDeviceIds:
+      res.pathDeviceIds.length > 0 ? res.pathDeviceIds : [sourceDeviceId],
+    blockedByDeviceId: res.blockedByDeviceId,
+    errorReason: res.errorReason,
+  };
+
+  if (res.success) {
+    const hostLabel =
+      res.resolvedIp && res.resolvedIp !== targetHost
+        ? `${targetHost} (${res.resolvedIp})`
+        : targetHost;
+    return {
+      lines: [
+        'HTTP/1.1 200 OK',
+        'Content-Type: text/html; charset=utf-8',
+        `Host: ${hostLabel}`,
+        '',
+        '<html><body>OK</body></html>',
+      ],
+      isError: false,
+      packetTrace,
+    };
+  }
+
+  if (!res.resolvedIp && !isValidIpv4(targetHost)) {
+    const lines = [`curl: (6) Could not resolve host: ${targetHost}`];
+    if (res.errorReason) {
+      lines.push(`Reason: ${res.errorReason}`);
+    }
+    return { lines, isError: true, packetTrace };
+  }
+
+  const destDisplay = res.resolvedIp
+    ? `${targetHost} [${res.resolvedIp}]`
+    : targetHost;
+  const lines = [`curl: (7) Failed to connect to ${destDisplay}`];
+  if (res.errorReason) {
+    lines.push(`Diagnostic: ${res.errorReason}`);
+  }
+  return { lines, isError: true, packetTrace };
+}
+
+function handleRoute(
+  topology: NetworkTopology,
+  device: Device,
+  args: string[]
+): CommandResult {
+  if (args.length !== 1 || args[0].toLowerCase() !== 'print') {
+    return {
+      lines: [
+        'Usage: route print',
+        'Displays the IPv4 routing table for this device.',
+      ],
+      isError: true,
+    };
+  }
+
+  const entries = getDeviceRoutes(topology, device.id);
+  const activeEntries = entries.filter((e) => e.enabled);
+  const disabledEntries = entries.filter((e) => !e.enabled);
+
+  const divider =
+    '===========================================================================';
+  const lines: string[] = [
+    divider,
+    'IPv4 Route Table',
+    divider,
+    'Active Routes:',
+    'Network Destination        Netmask          Gateway       Interface  Metric',
+  ];
+
+  const formatRow = (
+    dest: string,
+    mask: string,
+    gw: string,
+    ifaceIp: string,
+    metric: number,
+    suffix?: string
+  ): string => {
+    const row = `${dest.padStart(19, ' ')}  ${mask.padStart(15, ' ')}  ${gw.padStart(15, ' ')}  ${ifaceIp.padStart(14, ' ')}  ${String(metric).padStart(6, ' ')}`;
+    return suffix ? `${row}  ${suffix}` : row;
+  };
+
+  if (activeEntries.length === 0) {
+    lines.push('  (none)');
+  } else {
+    for (const entry of activeEntries) {
+      lines.push(
+        formatRow(
+          entry.destination,
+          entry.subnetMask,
+          entry.gateway,
+          entry.ifaceIp,
+          entry.metric
+        )
+      );
+    }
+  }
+
+  if (disabledEntries.length > 0) {
+    lines.push('');
+    lines.push('Disabled Static Routes:');
+    for (const entry of disabledEntries) {
+      lines.push(
+        formatRow(
+          entry.destination,
+          entry.subnetMask,
+          entry.gateway,
+          entry.ifaceIp,
+          entry.metric,
+          '[disabled]'
+        )
+      );
+    }
+  }
+
+  lines.push(divider);
+  return { lines, isError: false };
+}
+
 export function executeCommand(
   topology: NetworkTopology,
   sourceDeviceId: string,
@@ -632,6 +799,10 @@ export function executeCommand(
       return handleTracert(topology, sourceDeviceId, args);
     case 'nslookup':
       return handleNslookup(topology, sourceDeviceId, args);
+    case 'curl':
+      return handleCurl(topology, sourceDeviceId, args);
+    case 'route':
+      return handleRoute(topology, device, args);
     case 'arp':
       return handleArp(topology, device, args);
     default:

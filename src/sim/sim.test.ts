@@ -4,6 +4,7 @@ import {
   cloneTopology,
   detectIpConflicts,
   evaluateScenario,
+  getDeviceRoutes,
   isInterfaceLinkUp,
   isSameSubnet,
   isValidIpv4,
@@ -1203,5 +1204,313 @@ describe('DHCP Release, Renew & APIPA Fallback', () => {
     expect(res.success).toBe(false);
     expect(res.apipaFallback).toBeUndefined();
     expect(res.errorReason).toMatch(/media disconnected/i);
+  });
+});
+
+describe('Static Routing & getDeviceRoutes', () => {
+  function buildTwoRouterStaticTopology(): NetworkTopology {
+    return {
+      defaultTerminalDeviceId: 'pc-1',
+      devices: [
+        {
+          id: 'pc-1',
+          name: 'PC-1',
+          type: 'pc',
+          x: 60,
+          y: 200,
+          gateway: '192.168.1.1',
+          interfaces: [
+            {
+              id: 'eth0',
+              name: 'Eth0',
+              mac: '00:10:00:00:00:01',
+              ip: '192.168.1.10',
+              subnetMask: '255.255.255.0',
+              adminUp: true,
+            },
+          ],
+        },
+        {
+          id: 'rtr-1',
+          name: 'RTR-1',
+          type: 'router',
+          x: 240,
+          y: 200,
+          staticRoutes: [
+            {
+              id: 'sr-1',
+              enabled: true,
+              destination: '10.0.2.0',
+              subnetMask: '255.255.255.0',
+              nextHop: '172.16.0.2',
+            },
+          ],
+          interfaces: [
+            {
+              id: 'g0/0',
+              name: 'G0/0',
+              mac: 'AA:10:00:00:01:01',
+              ip: '192.168.1.1',
+              subnetMask: '255.255.255.0',
+              adminUp: true,
+            },
+            {
+              id: 'g0/1',
+              name: 'G0/1',
+              mac: 'AA:10:00:00:01:02',
+              ip: '172.16.0.1',
+              subnetMask: '255.255.255.252',
+              adminUp: true,
+            },
+          ],
+        },
+        {
+          id: 'rtr-2',
+          name: 'RTR-2',
+          type: 'router',
+          x: 440,
+          y: 200,
+          staticRoutes: [
+            {
+              id: 'sr-2',
+              enabled: true,
+              destination: '192.168.1.0',
+              subnetMask: '255.255.255.0',
+              nextHop: '172.16.0.1',
+            },
+          ],
+          interfaces: [
+            {
+              id: 'g0/0',
+              name: 'G0/0',
+              mac: 'AA:10:00:00:02:01',
+              ip: '172.16.0.2',
+              subnetMask: '255.255.255.252',
+              adminUp: true,
+            },
+            {
+              id: 'g0/1',
+              name: 'G0/1',
+              mac: 'AA:10:00:00:02:02',
+              ip: '10.0.2.1',
+              subnetMask: '255.255.255.0',
+              adminUp: true,
+            },
+          ],
+        },
+        {
+          id: 'srv-1',
+          name: 'SRV-1',
+          type: 'server',
+          x: 640,
+          y: 200,
+          gateway: '10.0.2.1',
+          interfaces: [
+            {
+              id: 'eth0',
+              name: 'Eth0',
+              mac: '00:10:00:00:00:10',
+              ip: '10.0.2.10',
+              subnetMask: '255.255.255.0',
+              adminUp: true,
+            },
+          ],
+        },
+      ],
+      links: [
+        {
+          id: 'l1',
+          fromDeviceId: 'pc-1',
+          fromInterfaceId: 'eth0',
+          toDeviceId: 'rtr-1',
+          toInterfaceId: 'g0/0',
+          up: true,
+        },
+        {
+          id: 'l2',
+          fromDeviceId: 'rtr-1',
+          fromInterfaceId: 'g0/1',
+          toDeviceId: 'rtr-2',
+          toInterfaceId: 'g0/0',
+          up: true,
+        },
+        {
+          id: 'l3',
+          fromDeviceId: 'rtr-2',
+          fromInterfaceId: 'g0/1',
+          toDeviceId: 'srv-1',
+          toInterfaceId: 'eth0',
+          up: true,
+        },
+      ],
+    };
+  }
+
+  it('routes multi-hop traffic when both routers have valid static routes', () => {
+    const topo = buildTwoRouterStaticTopology();
+    const ping = simulatePing(topo, 'pc-1', '10.0.2.10');
+    expect(ping.success).toBe(true);
+    expect(ping.pathDeviceIds).toEqual(['pc-1', 'rtr-1', 'rtr-2', 'srv-1']);
+    expect(ping.ttl).toBe(62);
+
+    const trace = simulateTracert(topo, 'pc-1', '10.0.2.10');
+    expect(trace.success).toBe(true);
+    expect(trace.hops.map((h) => h.deviceName)).toEqual(['RTR-1', 'RTR-2', 'SRV-1']);
+  });
+
+  it('fails with Destination host unreachable when route is missing or disabled (no BFS fallback)', () => {
+    const topo = buildTwoRouterStaticTopology();
+    const rtr1 = topo.devices.find((d) => d.id === 'rtr-1')!;
+
+    // Disabled route
+    rtr1.staticRoutes![0].enabled = false;
+    const disabledRes = simulatePing(topo, 'pc-1', '10.0.2.10');
+    expect(disabledRes.success).toBe(false);
+    expect(disabledRes.errorReason).toMatch(/Destination host unreachable/i);
+
+    // Empty explicit staticRoutes array
+    rtr1.staticRoutes = [];
+    const emptyRes = simulatePing(topo, 'pc-1', '10.0.2.10');
+    expect(emptyRes.success).toBe(false);
+    expect(emptyRes.errorReason).toMatch(/Destination host unreachable/i);
+
+    // Directly connected subnet still works even with empty staticRoutes
+    expect(simulatePing(topo, 'pc-1', '172.16.0.1').success).toBe(true);
+  });
+
+  it('fails when return-path static route is missing on remote router', () => {
+    const topo = buildTwoRouterStaticTopology();
+    const rtr2 = topo.devices.find((d) => d.id === 'rtr-2')!;
+    rtr2.staticRoutes = [];
+
+    const res = simulatePing(topo, 'pc-1', '10.0.2.10');
+    expect(res.success).toBe(false);
+    expect(res.errorReason).toMatch(/return path/i);
+    expect(res.errorReason).toMatch(/unreachable/i);
+  });
+
+  it('selects longest-prefix match among multiple static routes', () => {
+    const topo = buildTwoRouterStaticTopology();
+    // Add a decoy router R-BAD (172.16.1.2) on a second link from RTR-1.
+    topo.devices.find((d) => d.id === 'rtr-1')!.interfaces.push({
+      id: 'g0/2',
+      name: 'G0/2',
+      mac: 'AA:10:00:00:01:03',
+      ip: '172.16.1.1',
+      subnetMask: '255.255.255.252',
+      adminUp: true,
+    });
+    topo.devices.push({
+      id: 'rtr-bad',
+      name: 'RTR-BAD',
+      type: 'router',
+      x: 240,
+      y: 340,
+      staticRoutes: [],
+      interfaces: [
+        {
+          id: 'g0/0',
+          name: 'G0/0',
+          mac: 'AA:10:00:00:09:01',
+          ip: '172.16.1.2',
+          subnetMask: '255.255.255.252',
+          adminUp: true,
+        },
+      ],
+    });
+    topo.links.push({
+      id: 'l-bad',
+      fromDeviceId: 'rtr-1',
+      fromInterfaceId: 'g0/2',
+      toDeviceId: 'rtr-bad',
+      toInterfaceId: 'g0/0',
+      up: true,
+    });
+
+    const rtr1 = topo.devices.find((d) => d.id === 'rtr-1')!;
+    // Broader /0 and /16 point to RTR-BAD; more specific /24 points to RTR-2.
+    rtr1.staticRoutes = [
+      {
+        id: 'sr-default',
+        enabled: true,
+        destination: '0.0.0.0',
+        subnetMask: '0.0.0.0',
+        nextHop: '172.16.1.2',
+      },
+      {
+        id: 'sr-16',
+        enabled: true,
+        destination: '10.0.0.0',
+        subnetMask: '255.255.0.0',
+        nextHop: '172.16.1.2',
+      },
+      {
+        id: 'sr-24',
+        enabled: true,
+        destination: '10.0.2.0',
+        subnetMask: '255.255.255.0',
+        nextHop: '172.16.0.2',
+      },
+    ];
+
+    // /24 wins over /16 and /0 -> succeeds via RTR-2.
+    const ok = simulatePing(topo, 'pc-1', '10.0.2.10');
+    expect(ok.success).toBe(true);
+    expect(ok.pathDeviceIds).toEqual(['pc-1', 'rtr-1', 'rtr-2', 'srv-1']);
+
+    // Unlisted destination falls back to 0.0.0.0/0 -> hits RTR-BAD and fails there.
+    const fallback = simulatePing(topo, 'pc-1', '8.8.8.8');
+    expect(fallback.success).toBe(false);
+    expect(fallback.pathDeviceIds).toContain('rtr-bad');
+    expect(fallback.errorReason).toMatch(/RTR-BAD/);
+  });
+
+  it('detects routing loops between static routes', () => {
+    const topo = buildTwoRouterStaticTopology();
+    const rtr1 = topo.devices.find((d) => d.id === 'rtr-1')!;
+    const rtr2 = topo.devices.find((d) => d.id === 'rtr-2')!;
+    rtr1.staticRoutes = [
+      {
+        id: 'sr-loop-1',
+        enabled: true,
+        destination: '10.99.0.0',
+        subnetMask: '255.255.255.0',
+        nextHop: '172.16.0.2',
+      },
+    ];
+    rtr2.staticRoutes = [
+      {
+        id: 'sr-loop-2',
+        enabled: true,
+        destination: '10.99.0.0',
+        subnetMask: '255.255.255.0',
+        nextHop: '172.16.0.1',
+      },
+    ];
+
+    const res = simulatePing(topo, 'pc-1', '10.99.0.5');
+    expect(res.success).toBe(false);
+    expect(res.errorReason).toMatch(/routing loop/i);
+  });
+
+  it('returns default, connected, and static routes from getDeviceRoutes', () => {
+    const topo = buildTwoRouterStaticTopology();
+    const pcRoutes = getDeviceRoutes(topo, 'pc-1');
+    expect(pcRoutes.some((r) => r.type === 'default' && r.destination === '0.0.0.0' && r.gateway === '192.168.1.1')).toBe(true);
+    expect(pcRoutes.some((r) => r.type === 'connected' && r.destination === '192.168.1.0' && r.gateway === 'On-link')).toBe(true);
+
+    const rtr1 = topo.devices.find((d) => d.id === 'rtr-1')!;
+    rtr1.staticRoutes!.push({
+      id: 'sr-off',
+      enabled: false,
+      destination: '10.9.9.0',
+      subnetMask: '255.255.255.0',
+      nextHop: '172.16.0.2',
+    });
+    const rtrRoutes = getDeviceRoutes(topo, 'rtr-1');
+    expect(rtrRoutes.some((r) => r.type === 'connected' && r.destination === '192.168.1.0')).toBe(true);
+    expect(rtrRoutes.some((r) => r.type === 'connected' && r.destination === '172.16.0.0')).toBe(true);
+    expect(rtrRoutes.some((r) => r.type === 'static' && r.destination === '10.0.2.0' && r.enabled)).toBe(true);
+    expect(rtrRoutes.some((r) => r.type === 'static' && r.destination === '10.9.9.0' && !r.enabled)).toBe(true);
   });
 });

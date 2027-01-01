@@ -13,10 +13,12 @@ export {
 } from './topology';
 
 export {
+  getDeviceRoutes,
   simulateDnsLookup,
   simulateTraffic,
   simulatePing,
   simulateTracert,
+  type RouteTableEntry,
 } from './traffic';
 
 export { evaluateScenario } from './scenario';

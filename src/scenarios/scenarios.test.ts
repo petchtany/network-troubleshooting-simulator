@@ -4,14 +4,17 @@ import {
   cloneTopology,
   detectIpConflicts,
   evaluateScenario,
+  getDeviceRoutes,
+  simulateDhcpRenew,
   simulateDnsLookup,
   simulatePing,
+  simulateTraffic,
 } from '../sim';
 import type { DeviceType } from '../types';
 
 describe('IT Support Troubleshooting Scenarios', () => {
-  it('provides exactly 9 well-formed scenarios covering all 5 device types', () => {
-    expect(SCENARIOS).toHaveLength(9);
+  it('provides exactly 16 well-formed scenarios covering all 5 device types', () => {
+    expect(SCENARIOS).toHaveLength(16);
 
     const seenIds = new Set<string>();
     const seenDeviceTypes = new Set<DeviceType>();
@@ -30,6 +33,21 @@ describe('IT Support Troubleshooting Scenarios', () => {
       expect(scenario.solutionSummary.trim().length).toBeGreaterThan(0);
       expect(scenario.hints).toHaveLength(3);
 
+      // Verify full English localization
+      expect(scenario.en).toBeDefined();
+      const en = scenario.en!;
+      expect(en.title.trim().length).toBeGreaterThan(0);
+      expect(en.ticket.trim().length).toBeGreaterThan(0);
+      expect(en.goal.trim().length).toBeGreaterThan(0);
+      expect(en.solutionSummary.trim().length).toBeGreaterThan(0);
+      expect(en.hints).toHaveLength(3);
+      for (const hint of en.hints) {
+        expect(hint.trim().length).toBeGreaterThan(0);
+      }
+      for (const check of scenario.checks) {
+        expect(en.checkDescriptions[check.id]?.trim().length).toBeGreaterThan(0);
+      }
+
       const { devices, links, defaultTerminalDeviceId } =
         scenario.initialTopology;
       expect(devices.some((d) => d.id === defaultTerminalDeviceId)).toBe(true);
@@ -47,6 +65,18 @@ describe('IT Support Troubleshooting Scenarios', () => {
           hasDnsServer = true;
         }
 
+        if (device.notes && device.notes.trim().length > 0) {
+          expect(en.deviceNotes?.[device.id]?.trim().length).toBeGreaterThan(0);
+        }
+        if (device.firewallRules) {
+          for (const rule of device.firewallRules) {
+            if (rule.description && rule.description.trim().length > 0) {
+              expect(
+                en.firewallRuleDescriptions?.[rule.id]?.trim().length
+              ).toBeGreaterThan(0);
+            }
+          }
+        }
         for (const iface of device.interfaces) {
           expect(macs.has(iface.mac)).toBe(false);
           macs.add(iface.mac);
@@ -159,5 +189,86 @@ describe('IT Support Troubleshooting Scenarios', () => {
     expect(simulatePing(s9.initialTopology, 'pc-2', '10.0.9.10').success).toBe(true);
     expect(simulatePing(s9.initialTopology, 'pc-1', '192.168.90.11').success).toBe(false);
     expect(simulatePing(s9.initialTopology, 'pc-1', '192.168.90.1').success).toBe(false);
+
+    // Scenario 10: Fixing PC-1 alone breaks on renew; applySolution persists across renew
+    const s10 = getScenarioById('scenario-10-wrong-dhcp-options')!;
+    const pcOnlyFix = cloneTopology(s10.initialTopology);
+    const pc10 = pcOnlyFix.devices.find((d) => d.id === 'pc-1')!;
+    pc10.gateway = '192.168.100.1';
+    pc10.dnsServer = '10.0.10.10';
+    expect(evaluateScenario(pcOnlyFix, s10).passed).toBe(true);
+    const afterBadRenew = simulateDhcpRenew(pcOnlyFix, 'pc-1').topology;
+    expect(evaluateScenario(afterBadRenew, s10).passed).toBe(false);
+    const s10Solved = s10.applySolution(s10.initialTopology);
+    expect(evaluateScenario(simulateDhcpRenew(s10Solved, 'pc-1').topology, s10).passed).toBe(true);
+
+    // Scenario 11: Return path fails on SRV-1 while healthy SRV-2 works
+    const s11 = getScenarioById('scenario-11-return-path')!;
+    expect(simulatePing(s11.initialTopology, 'pc-1', '10.0.11.20').success).toBe(true);
+    const s11Fail = simulatePing(s11.initialTopology, 'pc-1', '10.0.11.10');
+    expect(s11Fail.success).toBe(false);
+    expect(s11Fail.errorReason).toContain('Return path failed');
+
+    // Scenario 12: ICMP works while HTTP is blocked; least-privilege rejects allow-all firewall
+    const s12 = getScenarioById('scenario-12-firewall-protocol')!;
+    expect(simulatePing(s12.initialTopology, 'pc-1', 'portal.corp.local').success).toBe(true);
+    const s12HttpFail = simulateTraffic(s12.initialTopology, 'pc-1', 'portal.corp.local', 'http');
+    expect(s12HttpFail.success).toBe(false);
+    expect(s12HttpFail.blockedRuleId).toBe('fw12-r3');
+    const allowAllFw = cloneTopology(s12.initialTopology);
+    const fw12 = allowAllFw.devices.find((d) => d.id === 'fw-1')!;
+    fw12.firewallDefaultAction = 'allow';
+    fw12.firewallRules = [];
+    expect(evaluateScenario(allowAllFw, s12).passed).toBe(false);
+
+    // Scenario 13: Changing uplink to VLAN 99 exposes FIN-1 to GUEST-1 and fails isolation check
+    const s13 = getScenarioById('scenario-13-vlan-isolation')!;
+    const badUplink = cloneTopology(s13.initialTopology);
+    const sw13 = badUplink.devices.find((d) => d.id === 'sw-1')!;
+    sw13.interfaces.find((i) => i.id === 'fa0/24')!.vlan = 99;
+    expect(simulatePing(badUplink, 'pc-1', '10.0.13.10').success).toBe(true);
+    expect(simulatePing(badUplink, 'guest-1', '10.0.13.10').success).toBe(true);
+    expect(evaluateScenario(badUplink, s13).passed).toBe(false);
+
+    // Scenario 14: Local LAN ping between PC-1 and PC-2 still works while gateway fails
+    const s14 = getScenarioById('scenario-14-router-if-down')!;
+    expect(simulatePing(s14.initialTopology, 'pc-1', '192.168.140.11').success).toBe(true);
+    expect(simulatePing(s14.initialTopology, 'pc-1', '192.168.140.1').success).toBe(false);
+
+    // Scenario 15: Static routing fails when forward or return route is missing/disabled
+    const s15 = getScenarioById('scenario-15-static-routing')!;
+    expect(simulatePing(s15.initialTopology, 'pc-1', '10.0.15.10').errorReason).toContain(
+      'Destination host unreachable'
+    );
+    const onlyForward = cloneTopology(s15.initialTopology);
+    onlyForward.devices
+      .find((d) => d.id === 'rtr-1')!
+      .staticRoutes!.find((r) => r.id === 'r1-to-branch')!.enabled = true;
+    expect(evaluateScenario(onlyForward, s15).passed).toBe(false);
+    expect(simulatePing(onlyForward, 'pc-1', '10.0.15.10').errorReason).toContain(
+      'Return path failed'
+    );
+    const s15Solved = s15.applySolution(s15.initialTopology);
+    expect(
+      getDeviceRoutes(s15Solved, 'rtr-2').some(
+        (r) => r.destination === '192.168.150.0' && r.enabled
+      )
+    ).toBe(true);
+
+    // Scenario 16: Multi-fault capstone fails with only 1 or 2 faults fixed
+    const s16 = getScenarioById('scenario-16-multi-fault-capstone')!;
+    const fixVlan = cloneTopology(s16.initialTopology);
+    fixVlan.devices
+      .find((d) => d.id === 'sw-1')!
+      .interfaces.find((i) => i.id === 'fa0/1')!.vlan = 10;
+    expect(evaluateScenario(fixVlan, s16).passed).toBe(false);
+    expect(simulateDnsLookup(fixVlan, 'pc-1', 'ops.corp.local').resolvedIp).toBe('10.0.16.99');
+    const fixVlanAndDns = cloneTopology(fixVlan);
+    fixVlanAndDns.devices.find((d) => d.id === 'dns-1')!.dnsRecords![0].ip = '10.0.16.20';
+    expect(simulatePing(fixVlanAndDns, 'pc-1', 'ops.corp.local').success).toBe(true);
+    expect(simulateTraffic(fixVlanAndDns, 'pc-1', 'ops.corp.local', 'http').blockedRuleId).toBe(
+      'fw16-r3'
+    );
+    expect(evaluateScenario(fixVlanAndDns, s16).passed).toBe(false);
   });
 });

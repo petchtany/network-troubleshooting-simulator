@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { Scenario, ScenarioProgress } from '../types';
+import type { Language, RoutineStore, Scenario, ScenarioProgress } from '../types';
+import { getCategoryLabel, getLocalizedScenarioTitle, getUiText } from '../i18n';
 
 interface ScorecardModalProps {
   open: boolean;
+  lang: Language;
   scenarios: Scenario[];
   progressMap: Record<string, ScenarioProgress>;
+  routineStore: RoutineStore;
   onClose: () => void;
   onResetAllProgress: () => void;
 }
@@ -17,9 +20,12 @@ export function formatDuration(totalSeconds: number): string {
 }
 
 function buildReportText(
+  lang: Language,
   scenarios: Scenario[],
   progressMap: Record<string, ScenarioProgress>,
+  routineStore: RoutineStore,
 ): string {
+  const t = getUiText(lang);
   const total = scenarios.length;
   const solvedCount = scenarios.filter((s) => progressMap[s.id]?.solved).length;
   const scorePct = total > 0 ? Math.round((solvedCount / total) * 100) : 0;
@@ -38,25 +44,43 @@ function buildReportText(
 
   const lines: string[] = [
     '============================================================',
-    'Network Troubleshooting Simulator — Diagnostic Scorecard',
+    `Network Troubleshooting Simulator — ${t.scorecardTitle}`,
     '============================================================',
-    `Generated: ${new Date().toLocaleString()}`,
-    `Score: ${solvedCount}/${total} Labs Passed (${scorePct}%)`,
-    `Total Time: ${formatDuration(totalSeconds)} | Hints Used: ${totalHints} | Commands Run: ${totalCommands}`,
+    `${t.reportGenerated}: ${new Date().toLocaleString()}`,
+    t.reportScore(solvedCount, total, scorePct),
+    t.reportTotals(formatDuration(totalSeconds), totalHints, totalCommands),
     '------------------------------------------------------------',
     '',
   ];
 
   for (const s of scenarios) {
     const p = progressMap[s.id];
-    const status = p?.solved ? '[PASS]' : '[TODO]';
+    const status = p?.solved ? `[${t.statusPassed}]` : `[${t.statusTodo}]`;
     const timeStr = formatDuration(p?.elapsedSeconds ?? 0);
     const hints = p?.hintsUsed ?? 0;
     const cmds = p?.commandsRun ?? 0;
     lines.push(
-      `#${s.number} ${status} ${s.title}`,
-      `   Time: ${timeStr} | Hints: ${hints} | Commands: ${cmds}${p?.solvedAt ? ` | Solved: ${p.solvedAt}` : ''}`,
+      `#${s.number} ${status} ${getLocalizedScenarioTitle(s, lang)}`,
+      `   ${t.tableColTime}: ${timeStr} | Hints: ${hints} | Commands: ${cmds}${p?.solvedAt ? ` | Solved: ${p.solvedAt}` : ''}`,
     );
+  }
+
+  if (routineStore.history.length > 0 || routineStore.streakDays > 0) {
+    lines.push(
+      '',
+      '------------------------------------------------------------',
+      `${t.routineHistoryTitle}${routineStore.streakDays > 0 ? ` — ${t.routineStreakLabel(routineStore.streakDays)}` : ''}`,
+      '------------------------------------------------------------',
+    );
+    const recent = [...routineStore.history].reverse().slice(0, 10);
+    for (const entry of recent) {
+      const modeText = entry.category
+        ? `${t.routineModeLabel[entry.mode]} (${getCategoryLabel(entry.category, lang)})`
+        : t.routineModeLabel[entry.mode];
+      lines.push(
+        `${entry.date} | ${modeText} | ${entry.passedCount}/${entry.totalCount} | ${formatDuration(entry.elapsedSeconds)}`,
+      );
+    }
   }
 
   lines.push('', '============================================================');
@@ -65,8 +89,10 @@ function buildReportText(
 
 export function ScorecardModal({
   open,
+  lang,
   scenarios,
   progressMap,
+  routineStore,
   onClose,
   onResetAllProgress,
 }: ScorecardModalProps) {
@@ -83,6 +109,7 @@ export function ScorecardModal({
 
   if (!open) return null;
 
+  const t = getUiText(lang);
   const total = scenarios.length;
   const solvedCount = scenarios.filter((s) => progressMap[s.id]?.solved).length;
   const scorePct = total > 0 ? Math.round((solvedCount / total) * 100) : 0;
@@ -99,8 +126,10 @@ export function ScorecardModal({
     0,
   );
 
+  const recentHistory = [...routineStore.history].reverse().slice(0, 10);
+
   const handleCopy = async () => {
-    const text = buildReportText(scenarios, progressMap);
+    const text = buildReportText(lang, scenarios, progressMap, routineStore);
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
@@ -120,7 +149,7 @@ export function ScorecardModal({
   };
 
   const handleDownload = () => {
-    const text = buildReportText(scenarios, progressMap);
+    const text = buildReportText(lang, scenarios, progressMap, routineStore);
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -137,7 +166,7 @@ export function ScorecardModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Diagnostic Scorecard"
+      aria-label={t.scorecardTitle}
       data-testid="scorecard-modal"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -146,36 +175,36 @@ export function ScorecardModal({
       <div className="modal-card">
         <div className="modal-header">
           <div>
-            <h2 className="modal-title">Diagnostic Scorecard</h2>
-            <p className="modal-subtitle">สรุปผลการฝึกปฏิบัติการแก้ปัญหาเครือข่าย</p>
+            <h2 className="modal-title">{t.scorecardTitle}</h2>
+            <p className="modal-subtitle">{t.scorecardSubtitle}</p>
           </div>
           <button
             type="button"
             className="btn btn-sm btn-secondary"
-            aria-label="Close scorecard"
+            aria-label={t.closeBtn}
             onClick={onClose}
           >
-            ✕ ปิด
+            {t.closeBtn}
           </button>
         </div>
 
         <div className="scorecard-kpis">
           <div className="kpi-card">
-            <span className="kpi-label">คะแนนรวม</span>
+            <span className="kpi-label">{t.kpiOverallScore}</span>
             <strong className="kpi-value is-accent" data-testid="scorecard-overall">
               {solvedCount}/{total} ({scorePct}%)
             </strong>
           </div>
           <div className="kpi-card">
-            <span className="kpi-label">เวลารวม</span>
+            <span className="kpi-label">{t.kpiTotalTime}</span>
             <strong className="kpi-value mono">{formatDuration(totalSeconds)}</strong>
           </div>
           <div className="kpi-card">
-            <span className="kpi-label">คำใบ้ที่ใช้</span>
+            <span className="kpi-label">{t.kpiHintsUsed}</span>
             <strong className="kpi-value mono">{totalHints}</strong>
           </div>
           <div className="kpi-card">
-            <span className="kpi-label">คำสั่งที่รัน</span>
+            <span className="kpi-label">{t.kpiCommandsRun}</span>
             <strong className="kpi-value mono">{totalCommands}</strong>
           </div>
         </div>
@@ -186,8 +215,8 @@ export function ScorecardModal({
               <tr>
                 <th>#</th>
                 <th>Lab</th>
-                <th>สถานะ</th>
-                <th>เวลา</th>
+                <th>{t.tableColStatus}</th>
+                <th>{t.tableColTime}</th>
                 <th>Hints</th>
                 <th>Commands</th>
               </tr>
@@ -199,10 +228,10 @@ export function ScorecardModal({
                 return (
                   <tr key={s.id}>
                     <td className="mono">#{s.number}</td>
-                    <td>{s.title}</td>
+                    <td>{getLocalizedScenarioTitle(s, lang)}</td>
                     <td>
                       <span className={`mini-badge ${passed ? 'is-up' : 'is-neutral'}`}>
-                        {passed ? '✓ ผ่านแล้ว' : 'ยังไม่ผ่าน'}
+                        {passed ? t.statusPassed : t.statusTodo}
                       </span>
                     </td>
                     <td className="mono">{formatDuration(p?.elapsedSeconds ?? 0)}</td>
@@ -213,6 +242,47 @@ export function ScorecardModal({
               })}
             </tbody>
           </table>
+
+          <section className="routine-history" data-testid="routine-history">
+            <div className="routine-history-head">
+              <h3 className="section-title">{t.routineHistoryTitle}</h3>
+              {routineStore.streakDays > 0 && (
+                <span className="badge badge-streak">
+                  {t.routineStreakLabel(routineStore.streakDays)}
+                </span>
+              )}
+            </div>
+
+            {recentHistory.length === 0 ? (
+              <p className="muted-text">{t.routineHistoryEmpty}</p>
+            ) : (
+              <table className="scorecard-table routine-history-table">
+                <thead>
+                  <tr>
+                    <th>{t.routineColDate}</th>
+                    <th>{t.routineColMode}</th>
+                    <th>{t.routineColResult}</th>
+                    <th>{t.routineColTime}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentHistory.map((entry) => (
+                    <tr key={entry.id}>
+                      <td className="mono">{entry.date}</td>
+                      <td>
+                        {t.routineModeLabel[entry.mode]}
+                        {entry.category ? ` (${getCategoryLabel(entry.category, lang)})` : ''}
+                      </td>
+                      <td className="mono">
+                        {entry.passedCount}/{entry.totalCount}
+                      </td>
+                      <td className="mono">{formatDuration(entry.elapsedSeconds)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
         </div>
 
         <div className="modal-footer">
@@ -223,7 +293,7 @@ export function ScorecardModal({
               data-testid="btn-copy-scorecard"
               onClick={handleCopy}
             >
-              {copied ? '✓ คัดลอกแล้ว!' : '📋 Copy Summary'}
+              {copied ? t.copiedExclaim : t.copySummaryBtn}
             </button>
             <button
               type="button"
@@ -231,7 +301,7 @@ export function ScorecardModal({
               data-testid="btn-download-scorecard"
               onClick={handleDownload}
             >
-              ⬇ Download .txt Report
+              {t.downloadReportBtn}
             </button>
           </div>
 
@@ -241,7 +311,7 @@ export function ScorecardModal({
             data-testid="btn-reset-all-progress"
             onClick={onResetAllProgress}
           >
-            🗑 ล้างความคืบหน้าทั้งหมด
+            {t.resetAllProgressBtn}
           </button>
         </div>
       </div>

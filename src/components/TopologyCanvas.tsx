@@ -1,10 +1,12 @@
 import type {
   Device,
   IpConflict,
+  Language,
   NetworkLink,
   NetworkTopology,
   PacketTraceVisual,
 } from '../types';
+import { getUiText } from '../i18n';
 import { isInterfaceLinkUp, isValidSubnetMask } from '../sim';
 
 export type SelectionTarget =
@@ -13,6 +15,7 @@ export type SelectionTarget =
   | null;
 
 interface TopologyCanvasProps {
+  lang: Language;
   topology: NetworkTopology;
   conflicts: IpConflict[];
   selection: SelectionTarget;
@@ -137,6 +140,7 @@ function DeviceGlyph({ type }: { type: Device['type'] }) {
 }
 
 export function TopologyCanvas({
+  lang,
   topology,
   conflicts,
   selection,
@@ -146,6 +150,7 @@ export function TopologyCanvas({
   onSelectDevice,
   onSelectLink,
 }: TopologyCanvasProps) {
+  const t = getUiText(lang);
   const deviceMap = new Map(topology.devices.map((d) => [d.id, d]));
   const conflictedDeviceIds = new Set(conflicts.flatMap((c) => c.deviceIds));
 
@@ -175,8 +180,8 @@ export function TopologyCanvas({
     <section className="panel topology-panel" aria-label="Network Topology">
       <div className="panel-header">
         <div className="panel-title-group">
-          <h3 className="panel-title">Network Topology Map</h3>
-          <span className="panel-hint">คลิกอุปกรณ์หรือสายเพื่อตรวจสอบและแก้ไข</span>
+          <h3 className="panel-title">{t.topologyTitle}</h3>
+          <span className="panel-hint">{t.topologyHint}</span>
         </div>
         <div className="topology-legend">
           <span className="legend-item">
@@ -201,7 +206,7 @@ export function TopologyCanvas({
               {packetTrace.command.toUpperCase()} {packetTrace.target}
             </span>
             <span className="trace-status">
-              {packetTrace.success ? '✓ เส้นทางสำเร็จ' : '✕ เส้นทางถูกขัดขวาง/ล้มเหลว'}
+              {packetTrace.success ? t.traceSuccess : t.traceFailed}
             </span>
             {tracePathNames && <span className="trace-path mono">{tracePathNames}</span>}
             {!packetTrace.success && packetTrace.errorReason && (
@@ -214,7 +219,7 @@ export function TopologyCanvas({
             data-testid="btn-clear-trace"
             onClick={onClearTrace}
           >
-            ล้างเส้นทาง
+            {t.clearTrace}
           </button>
         </div>
       )}

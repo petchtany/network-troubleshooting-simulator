@@ -4,10 +4,18 @@ import type {
   DnsRecord,
   FirewallAction,
   IpConflict,
+  Language,
   NetworkInterface,
   NetworkLink,
   NetworkTopology,
+  Scenario,
+  StaticRoute,
 } from '../types';
+import {
+  getLocalizedDeviceNotes,
+  getLocalizedFirewallRuleDesc,
+  getUiText,
+} from '../i18n';
 import { isInterfaceLinkUp, isValidIpv4, isValidSubnetMask } from '../sim';
 import type { SelectionTarget } from './TopologyCanvas';
 
@@ -16,6 +24,8 @@ interface InspectorPanelProps {
   conflicts: IpConflict[];
   selection: SelectionTarget;
   terminalDeviceId: string;
+  lang: Language;
+  scenario: Scenario;
   onSelectDevice: (deviceId: string) => void;
   onSetTerminalDevice: (deviceId: string) => void;
   onUpdateInterface: (
@@ -29,6 +39,13 @@ interface InspectorPanelProps {
   onRemoveDnsRecord: (deviceId: string, index: number) => void;
   onToggleFirewallRule: (deviceId: string, ruleId: string) => void;
   onSetFirewallRuleAction: (deviceId: string, ruleId: string, action: FirewallAction) => void;
+  onAddStaticRoute: (deviceId: string) => void;
+  onUpdateStaticRoute: (
+    deviceId: string,
+    routeId: string,
+    patch: Partial<StaticRoute>,
+  ) => void;
+  onRemoveStaticRoute: (deviceId: string, routeId: string) => void;
   onToggleLink: (linkId: string) => void;
   onToggleDhcpService: (deviceId: string) => void;
   onRenewDhcp: (deviceId: string) => void;
@@ -53,6 +70,15 @@ function getCidrHint(mask?: string): string | null {
     }
   }
   return `/${bits}`;
+}
+
+function isValidRouteMask(mask: string): boolean {
+  return mask === '0.0.0.0' || isValidSubnetMask(mask);
+}
+
+function getRouteCidrHint(mask?: string): string | null {
+  if (mask === '0.0.0.0') return '/0';
+  return getCidrHint(mask);
 }
 
 function VlanInput({
@@ -101,6 +127,8 @@ export function InspectorPanel({
   conflicts,
   selection,
   terminalDeviceId,
+  lang,
+  scenario,
   onSelectDevice,
   onSetTerminalDevice,
   onUpdateInterface,
@@ -110,10 +138,15 @@ export function InspectorPanel({
   onRemoveDnsRecord,
   onToggleFirewallRule,
   onSetFirewallRuleAction,
+  onAddStaticRoute,
+  onUpdateStaticRoute,
+  onRemoveStaticRoute,
   onToggleLink,
   onToggleDhcpService,
   onRenewDhcp,
 }: InspectorPanelProps) {
+  const t = getUiText(lang);
+
   const selectedDevice: Device | undefined =
     selection?.kind === 'device'
       ? topology.devices.find((d) => d.id === selection.id)
@@ -128,10 +161,10 @@ export function InspectorPanel({
     return (
       <aside className="panel inspector-panel" data-testid="inspector-panel">
         <div className="panel-header">
-          <h3 className="panel-title">Inspector</h3>
+          <h3 className="panel-title">{t.inspectorTitle}</h3>
         </div>
         <div className="inspector-empty">
-          <p>เลือกอุปกรณ์หรือสายเคเบิลบนแผนผัง Topology เพื่อดูรายละเอียดและแก้ไขค่าคอนฟิก</p>
+          <p>{t.inspectorEmpty}</p>
         </div>
       </aside>
     );
@@ -148,16 +181,16 @@ export function InspectorPanel({
       <aside className="panel inspector-panel" data-testid="inspector-panel">
         <div className="panel-header">
           <div className="inspector-title-row">
-            <h3 className="panel-title">Cable / Link</h3>
+            <h3 className="panel-title">{t.cableTitle}</h3>
             <span className={`status-pill ${effectiveUp ? 'is-up' : 'is-down'}`}>
-              {effectiveUp ? 'LINK UP' : selectedLink.up ? 'PORT DOWN' : 'UNPLUGGED'}
+              {effectiveUp ? t.linkUp : selectedLink.up ? t.portDown : t.unplugged}
             </span>
           </div>
         </div>
 
         <div className="inspector-body">
           <div className="inspector-section">
-            <h4 className="section-title">การเชื่อมต่อ (Endpoints)</h4>
+            <h4 className="section-title">{t.endpointsTitle}</h4>
             <div className="link-endpoints-card">
               <div className="link-endpoint">
                 <button
@@ -169,7 +202,7 @@ export function InspectorPanel({
                 </button>
                 <span className="mono">{fromIf?.name ?? selectedLink.fromInterfaceId}</span>
                 <span className={`mini-badge ${fromIf?.adminUp ? 'is-up' : 'is-down'}`}>
-                  {fromIf?.adminUp ? 'Port Up' : 'Port Down'}
+                  {fromIf?.adminUp ? t.portUp : 'Port Down'}
                 </span>
               </div>
 
@@ -187,27 +220,26 @@ export function InspectorPanel({
                 </button>
                 <span className="mono">{toIf?.name ?? selectedLink.toInterfaceId}</span>
                 <span className={`mini-badge ${toIf?.adminUp ? 'is-up' : 'is-down'}`}>
-                  {toIf?.adminUp ? 'Port Up' : 'Port Down'}
+                  {toIf?.adminUp ? t.portUp : 'Port Down'}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="inspector-section">
-            <h4 className="section-title">สถานะสายเคเบิล (Physical Cable)</h4>
+            <h4 className="section-title">{t.physicalCableTitle}</h4>
             <button
               type="button"
               data-testid={`btn-toggle-link-${selectedLink.id}`}
               className={`btn btn-full ${selectedLink.up ? 'btn-danger-outline' : 'btn-success'}`}
               onClick={() => onToggleLink(selectedLink.id)}
             >
-              {selectedLink.up ? '🔌 Unplug Cable (ถอดสาย LAN)' : '🔌 Plug In Cable (เสียบสาย LAN)'}
+              {selectedLink.up ? t.unplugCable : t.plugInCable}
             </button>
 
             {selectedLink.up && !effectiveUp && (
               <div className="alert-banner is-warning">
-                สายเคเบิลเสียบอยู่แล้ว แต่พอร์ตของอุปกรณ์ปลายทางยังถูกปิด (Port Down)
-                กรุณาคลิกที่อุปกรณ์ด้านบนเพื่อเปิดพอร์ต
+                {t.cablePluggedPortDownWarn}
               </div>
             )}
           </div>
@@ -218,6 +250,7 @@ export function InspectorPanel({
 
   // Device Inspector
   const device = selectedDevice!;
+  const localizedNotes = getLocalizedDeviceNotes(scenario, device, lang);
   const isTerminalCapable = device.type === 'pc' || device.type === 'server';
   const isCurrentTerminal = device.id === terminalDeviceId;
   const deviceConflicts = conflicts.filter((c) => c.deviceIds.includes(device.id));
@@ -232,6 +265,8 @@ export function InspectorPanel({
   const dnsValue = device.dnsServer ?? '';
   const gatewayValid = gatewayValue === '' || isValidIpv4(gatewayValue);
   const dnsValid = dnsValue === '' || isValidIpv4(dnsValue);
+  const showRoutingTable = device.type === 'router' || device.staticRoutes !== undefined;
+  const staticRoutes = device.staticRoutes ?? [];
 
   return (
     <aside className="panel inspector-panel" data-testid="inspector-panel">
@@ -243,7 +278,7 @@ export function InspectorPanel({
               {DEVICE_TYPE_LABELS[device.type]}
             </span>
           </div>
-          {device.notes && <p className="inspector-notes">{device.notes}</p>}
+          {localizedNotes && <p className="inspector-notes">{localizedNotes}</p>}
         </div>
 
         {isTerminalCapable && (
@@ -254,7 +289,7 @@ export function InspectorPanel({
             onClick={() => onSetTerminalDevice(device.id)}
             disabled={isCurrentTerminal}
           >
-            {isCurrentTerminal ? '>_ Terminal ปัจจุบัน' : '>_ ใช้ Terminal เครื่องนี้'}
+            {isCurrentTerminal ? t.currentTerminalBtn : t.useTerminalBtn}
           </button>
         )}
       </div>
@@ -262,7 +297,7 @@ export function InspectorPanel({
       <div className="inspector-body">
         {deviceConflicts.length > 0 && (
           <div className="alert-banner is-warning" role="alert">
-            <strong>ตรวจพบ IP ชนกัน (IP Conflict):</strong>{' '}
+            <strong>{t.ipConflictAlert}</strong>{' '}
             {deviceConflicts
               .map((c) => `${c.ip} (${c.deviceNames.join(', ')})`)
               .join(' | ')}
@@ -271,14 +306,13 @@ export function InspectorPanel({
 
         {hasApipaIp && (
           <div className="alert-banner is-warning" role="alert">
-            <strong>ตรวจพบ IP แบบ APIPA (169.254.x.x):</strong> เครื่องไม่สามารถรับ IP จาก DHCP Server ได้
-            ตรวจสอบบริการ DHCP แล้วลองกด <code>Renew DHCP</code> หรือรัน <code>ipconfig /renew</code>
+            <strong>{t.apipaAlertTitle}</strong> {t.apipaAlertBody}
           </div>
         )}
 
         {/* Interfaces */}
         <section className="inspector-section">
-          <h4 className="section-title">Interfaces ({device.interfaces.length})</h4>
+          <h4 className="section-title">{t.interfacesTitle(device.interfaces.length)}</h4>
           <div className="interface-list">
             {device.interfaces.map((iface) => {
               const connected = isInterfaceLinkUp(topology, device.id, iface.id);
@@ -300,7 +334,7 @@ export function InspectorPanel({
                     <div className="interface-id">
                       <span className="mono iface-name">{iface.name}</span>
                       <span className={`mini-badge ${connected ? 'is-up' : 'is-down'}`}>
-                        {connected ? 'Connected' : 'Disconnected'}
+                        {connected ? t.connected : t.disconnected}
                       </span>
                       {iface.vlan !== undefined && (
                         <span className="mini-badge is-vlan mono">VLAN {iface.vlan}</span>
@@ -314,7 +348,7 @@ export function InspectorPanel({
                         onUpdateInterface(device.id, iface.id, { adminUp: !iface.adminUp })
                       }
                     >
-                      {iface.adminUp ? 'Port Up' : 'Port Down'}
+                      {iface.adminUp ? t.portUp : 'Port Down'}
                     </button>
                   </div>
 
@@ -326,7 +360,7 @@ export function InspectorPanel({
                   {device.type === 'switch' && (
                     <div className="vlan-row">
                       <label className="vlan-label">
-                        <span className="field-label">VLAN ID</span>
+                        <span className="field-label">{t.vlanIdLabel}</span>
                         <VlanInput
                           testId={`input-vlan-${device.id}-${iface.id}`}
                           value={iface.vlan ?? 1}
@@ -343,9 +377,11 @@ export function InspectorPanel({
                       <label className="field">
                         <span className="field-label">
                           IP Address
-                          {ipVal && !ipValid && <span className="val-err">รูปแบบไม่ถูกต้อง</span>}
+                          {ipVal && !ipValid && (
+                            <span className="val-err">{t.invalidFormat}</span>
+                          )}
                           {ipValid && ipConflict && (
-                            <span className="val-warn">IP ชนกัน!</span>
+                            <span className="val-warn">{t.ipConflictShort}</span>
                           )}
                           {ipVal && ipValid && !ipConflict && (
                             <span className="val-ok">✓</span>
@@ -367,9 +403,9 @@ export function InspectorPanel({
 
                       <label className="field">
                         <span className="field-label">
-                          Subnet Mask
+                          {t.subnetMaskLabel}
                           {maskVal && !maskValid && (
-                            <span className="val-err">Mask ไม่ถูกต้อง</span>
+                            <span className="val-err">{t.invalidMask}</span>
                           )}
                           {cidrHint && <span className="val-ok">{cidrHint}</span>}
                         </span>
@@ -398,7 +434,7 @@ export function InspectorPanel({
         {(showGateway || showDns) && (
           <section className="inspector-section">
             <div className="section-head-row">
-              <h4 className="section-title">Network Settings</h4>
+              <h4 className="section-title">{t.networkSettingsTitle}</h4>
               {isTerminalCapable && device.dhcpEnabled && (
                 <button
                   type="button"
@@ -406,7 +442,7 @@ export function InspectorPanel({
                   data-testid={`btn-renew-dhcp-${device.id}`}
                   onClick={() => onRenewDhcp(device.id)}
                 >
-                  ↻ Renew DHCP (ipconfig /renew)
+                  {t.renewDhcpBtn}
                 </button>
               )}
             </div>
@@ -414,9 +450,9 @@ export function InspectorPanel({
               {showGateway && (
                 <label className="field">
                   <span className="field-label">
-                    Default Gateway
+                    {t.defaultGatewayLabel}
                     {gatewayValue && !gatewayValid && (
-                      <span className="val-err">IP ไม่ถูกต้อง</span>
+                      <span className="val-err">{t.invalidIp}</span>
                     )}
                     {gatewayValue && gatewayValid && <span className="val-ok">✓</span>}
                   </span>
@@ -436,8 +472,8 @@ export function InspectorPanel({
               {showDns && (
                 <label className="field">
                   <span className="field-label">
-                    DNS Server
-                    {dnsValue && !dnsValid && <span className="val-err">IP ไม่ถูกต้อง</span>}
+                    {t.dnsServerLabel}
+                    {dnsValue && !dnsValid && <span className="val-err">{t.invalidIp}</span>}
                     {dnsValue && dnsValid && <span className="val-ok">✓</span>}
                   </span>
                   <input
@@ -456,37 +492,178 @@ export function InspectorPanel({
           </section>
         )}
 
+        {/* Routing Table (Static Routes) */}
+        {showRoutingTable && (
+          <section className="inspector-section">
+            <div className="section-head-row">
+              <h4 className="section-title">{t.routingTableTitle(staticRoutes.length)}</h4>
+              <button
+                type="button"
+                className="btn btn-xs btn-secondary"
+                data-testid={`btn-add-route-${device.id}`}
+                onClick={() => onAddStaticRoute(device.id)}
+              >
+                {t.addRouteBtn}
+              </button>
+            </div>
+
+            {staticRoutes.length > 0 ? (
+              <div className="fw-rules-list">
+                {staticRoutes.map((route) => {
+                  const destValid =
+                    route.destination === '' || isValidIpv4(route.destination);
+                  const maskValid =
+                    route.subnetMask === '' || isValidRouteMask(route.subnetMask);
+                  const nextHopValid =
+                    route.nextHop === '' || isValidIpv4(route.nextHop);
+                  const routeCidr = getRouteCidrHint(route.subnetMask);
+
+                  return (
+                    <div
+                      key={route.id}
+                      className={`fw-rule-card ${route.enabled ? '' : 'is-disabled'}`}
+                      data-testid={`route-row-${route.id}`}
+                    >
+                      <div className="fw-rule-top">
+                        <label className="fw-enable-label">
+                          <input
+                            type="checkbox"
+                            checked={route.enabled}
+                            data-testid={`route-enable-${route.id}`}
+                            onChange={() =>
+                              onUpdateStaticRoute(device.id, route.id, {
+                                enabled: !route.enabled,
+                              })
+                            }
+                          />
+                          <span className="mono fw-rule-id">{route.id}</span>
+                          <span className="field-meta-label">{t.routeEnableLabel}</span>
+                        </label>
+
+                        <button
+                          type="button"
+                          className="btn-icon-remove"
+                          title={t.removeRouteTitle}
+                          aria-label={t.removeRouteTitle}
+                          data-testid={`route-remove-${route.id}`}
+                          onClick={() => onRemoveStaticRoute(device.id, route.id)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+
+                      <div className="field-grid">
+                        <label className="field">
+                          <span className="field-label">
+                            {t.routeDestLabel}
+                            {route.destination && !destValid && (
+                              <span className="val-err">{t.invalidIp}</span>
+                            )}
+                            {route.destination && destValid && (
+                              <span className="val-ok">✓</span>
+                            )}
+                          </span>
+                          <input
+                            type="text"
+                            className={`input mono input-sm ${!destValid ? 'is-invalid' : ''}`}
+                            data-testid={`route-dest-${route.id}`}
+                            value={route.destination}
+                            placeholder="10.0.2.0"
+                            onChange={(e) =>
+                              onUpdateStaticRoute(device.id, route.id, {
+                                destination: e.target.value.trim(),
+                              })
+                            }
+                          />
+                        </label>
+
+                        <label className="field">
+                          <span className="field-label">
+                            {t.routeMaskLabel}
+                            {route.subnetMask && !maskValid && (
+                              <span className="val-err">{t.invalidMask}</span>
+                            )}
+                            {routeCidr && <span className="val-ok">{routeCidr}</span>}
+                          </span>
+                          <input
+                            type="text"
+                            className={`input mono input-sm ${!maskValid ? 'is-invalid' : ''}`}
+                            data-testid={`route-mask-${route.id}`}
+                            value={route.subnetMask}
+                            placeholder="255.255.255.0"
+                            onChange={(e) =>
+                              onUpdateStaticRoute(device.id, route.id, {
+                                subnetMask: e.target.value.trim(),
+                              })
+                            }
+                          />
+                        </label>
+                      </div>
+
+                      <label className="field">
+                        <span className="field-label">
+                          {t.routeNextHopLabel}
+                          {route.nextHop && !nextHopValid && (
+                            <span className="val-err">{t.routeInvalidNextHop}</span>
+                          )}
+                          {route.nextHop && nextHopValid && (
+                            <span className="val-ok">✓</span>
+                          )}
+                        </span>
+                        <input
+                          type="text"
+                          className={`input mono input-sm ${!nextHopValid ? 'is-invalid' : ''}`}
+                          data-testid={`route-nexthop-${route.id}`}
+                          value={route.nextHop}
+                          placeholder="172.16.0.2"
+                          onChange={(e) =>
+                            onUpdateStaticRoute(device.id, route.id, {
+                              nextHop: e.target.value.trim(),
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="muted-text">{t.noStaticRoutes}</p>
+            )}
+          </section>
+        )}
+
         {/* DHCP Pool (with interactive Enabled/Disabled toggle) */}
         {device.dhcpConfig && (
           <section className="inspector-section">
             <div className="section-head-row">
-              <h4 className="section-title">DHCP Service &amp; Pool</h4>
+              <h4 className="section-title">{t.dhcpServiceTitle}</h4>
               <button
                 type="button"
                 data-testid={`btn-toggle-dhcp-${device.id}`}
                 className={`port-toggle ${device.dhcpConfig.enabled ? 'is-on' : 'is-off'}`}
                 onClick={() => onToggleDhcpService(device.id)}
               >
-                {device.dhcpConfig.enabled ? 'DHCP Enabled' : 'DHCP Disabled'}
+                {device.dhcpConfig.enabled ? t.dhcpEnabled : t.dhcpDisabled}
               </button>
             </div>
             <div className="info-card">
               <div className="info-row">
-                <span>Pool Range</span>
+                <span>{t.poolRangeLabel}</span>
                 <span className="mono">
                   {device.dhcpConfig.poolStart} – {device.dhcpConfig.poolEnd}
                 </span>
               </div>
               <div className="info-row">
-                <span>Subnet Mask</span>
+                <span>{t.subnetMaskLabel}</span>
                 <span className="mono">{device.dhcpConfig.subnetMask}</span>
               </div>
               <div className="info-row">
-                <span>Gateway</span>
+                <span>{t.gatewayLabel}</span>
                 <span className="mono">{device.dhcpConfig.gateway}</span>
               </div>
               <div className="info-row">
-                <span>DNS Server</span>
+                <span>{t.dnsServerLabel}</span>
                 <span className="mono">{device.dhcpConfig.dnsServer}</span>
               </div>
             </div>
@@ -497,13 +674,13 @@ export function InspectorPanel({
         {device.dnsRecords && (
           <section className="inspector-section">
             <div className="section-head-row">
-              <h4 className="section-title">DNS Records ({device.dnsRecords.length})</h4>
+              <h4 className="section-title">{t.dnsRecordsTitle(device.dnsRecords.length)}</h4>
               <button
                 type="button"
                 className="btn btn-xs btn-secondary"
                 onClick={() => onAddDnsRecord(device.id)}
               >
-                + เพิ่ม Record
+                {t.addRecordBtn}
               </button>
             </div>
             <div className="dns-list">
@@ -542,8 +719,8 @@ export function InspectorPanel({
                     <button
                       type="button"
                       className="btn-icon-remove"
-                      title="ลบ record"
-                      aria-label="Remove DNS record"
+                      title={t.removeRecordTitle}
+                      aria-label={t.removeRecordTitle}
                       onClick={() => onRemoveDnsRecord(device.id, idx)}
                     >
                       ✕
@@ -560,10 +737,10 @@ export function InspectorPanel({
           <section className="inspector-section">
             <div className="section-head-row">
               <h4 className="section-title">
-                Firewall Rules ({device.firewallRules?.length ?? 0})
+                {t.firewallRulesTitle(device.firewallRules?.length ?? 0)}
               </h4>
               <span className="mini-badge is-neutral">
-                Default: {(device.firewallDefaultAction ?? 'allow').toUpperCase()}
+                {t.defaultActionLabel((device.firewallDefaultAction ?? 'allow').toUpperCase())}
               </span>
             </div>
 
@@ -610,12 +787,14 @@ export function InspectorPanel({
                       <span>{rule.destination}</span>
                     </div>
 
-                    <p className="fw-rule-desc">{rule.description}</p>
+                    <p className="fw-rule-desc">
+                      {getLocalizedFirewallRuleDesc(scenario, rule, lang)}
+                    </p>
                   </div>
                 ))}
               </div>
             ) : (
-              <p className="muted-text">ไม่มี Firewall Rule</p>
+              <p className="muted-text">{t.noFirewallRules}</p>
             )}
           </section>
         )}

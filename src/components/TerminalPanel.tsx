@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import type { Device, TerminalLine } from '../types';
+import type { Device, Language, TerminalLine } from '../types';
+import { getUiText } from '../i18n';
 
 interface TerminalPanelProps {
+  lang: Language;
   hostDevices: Device[];
   activeHost: Device | undefined;
   lines: TerminalLine[];
@@ -10,15 +12,25 @@ interface TerminalPanelProps {
   onExecute: (command: string) => void;
 }
 
-const QUICK_COMMANDS = ['ipconfig', 'ipconfig /all', 'ipconfig /renew', 'arp -a', 'help', 'clear'];
+const QUICK_COMMANDS = [
+  'ipconfig',
+  'ipconfig /all',
+  'ipconfig /renew',
+  'arp -a',
+  'route print',
+  'help',
+  'clear',
+];
 
 export function TerminalPanel({
+  lang,
   hostDevices,
   activeHost,
   lines,
   onChangeHost,
   onExecute,
 }: TerminalPanelProps) {
+  const t = getUiText(lang);
   const [input, setInput] = useState('');
   const [cmdHistory, setCmdHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState<number>(-1);
@@ -140,7 +152,7 @@ export function TerminalPanel({
             data-testid="btn-copy-terminal"
             onClick={handleCopyLog}
           >
-            {copied ? '✓ Copied!' : '📋 Copy Log'}
+            {copied ? t.copied : t.copyLog}
           </button>
         </div>
       </div>
@@ -173,7 +185,7 @@ export function TerminalPanel({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="พิมพ์คำสั่ง เช่น ipconfig /renew, ping, tracert, nslookup, arp -a, help"
+          placeholder={t.terminalPlaceholder}
           autoComplete="off"
           spellCheck={false}
         />
